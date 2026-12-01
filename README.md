@@ -1,6 +1,6 @@
 # Blurt
 
-Instant auto-typer for Windows. Put text in the box, focus another window, press **F8**, and the text appears there immediately.
+Instant auto-typer for Windows. Put text in the box, focus another window, press **F8**, and the text appears there immediately. Each pass is separated by a new line.
 
 ## Download
 
@@ -17,12 +17,16 @@ The hotkeys are global and work while another app is in front. You can also use 
 
 ## Options
 
-- **Loops** — repeat the text N times, or check `∞` for endless repeats.
-- **Gap (ms)** — delay between passes. `0` means instant.
-- **Auto-Enter** — press Enter after each pass.
-- **Paste mode** — send `Ctrl+V` instead of typing. Useful for large text or apps that ignore synthetic keystrokes.
+- **Loops** — repeat the text N times. Set it to `0` for endless repeats.
+- **Gap (ms)** — delay between passes. `0` means no delay.
+- **Export / Import** — save or load the text as a `.txt` file.
+- **Paste / Copy / Clear** — edit the text box.
 
 Settings and the last text are saved locally under `%APPDATA%\Blurt`.
+
+## Auto updates
+
+Blurt checks GitHub for a new release every 60 seconds. An update is installed only when you are not in the middle of a run.
 
 ## Notes
 

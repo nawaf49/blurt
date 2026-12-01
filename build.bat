@@ -20,7 +20,7 @@ if errorlevel 1 exit /b 1
 cl /nologo /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE ^
   src\blurt.c build\resource.res /Fo:build\ ^
   /link /SUBSYSTEM:WINDOWS /OUT:build\Blurt.exe ^
-  user32.lib gdi32.lib comctl32.lib dwmapi.lib uxtheme.lib
+  user32.lib gdi32.lib comctl32.lib dwmapi.lib uxtheme.lib winhttp.lib comdlg32.lib
 if errorlevel 1 exit /b 1
 
 echo built build\Blurt.exe
