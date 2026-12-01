@@ -1,39 +1,15 @@
 # Blurt
 
-Instant auto-typer for Windows. Put text in the box, focus another window, press **F8**, and the text appears there immediately. Each pass is separated by a new line.
+Blurt types the text in its box into whatever window you had focused. Put your text in, focus the other window, press F8. Press F9 to stop.
 
-## Download
+Download `Blurt.exe` from Releases and run it. No installer.
 
-Get `Blurt.exe` from the [latest release](https://github.com/nawaf49/blurt/releases/latest). Download it and double-click — nothing to install.
+The box holds your text. Paste, Copy and Clear do what they say. Export and Import save or load a `.txt` file. Loops is how many times it repeats, and `0` means keep going. Gap is the delay between passes, `0` means none. Each pass ends on a new line.
 
-## Hotkeys
+Settings and your last text stay in `%APPDATA%\Blurt`.
 
-| Key | Action |
-| --- | --- |
-| `F8` | Blurt the text into the focused window |
-| `F9` | Stop |
+Every 60 seconds Blurt checks GitHub for a newer release. It only installs an update when no run is in progress.
 
-The hotkeys are global and work while another app is in front. You can also use the buttons in the window.
+Windows 10 or 11. If the target app is running as admin, run Blurt as admin too. Some games and secure password fields ignore simulated keystrokes.
 
-## Options
-
-- **Loops** — repeat the text N times. Set it to `0` for endless repeats.
-- **Gap (ms)** — delay between passes. `0` means no delay.
-- **Export / Import** — save or load the text as a `.txt` file.
-- **Paste / Copy / Clear** — edit the text box.
-
-Settings and the last text are saved locally under `%APPDATA%\Blurt`.
-
-## Auto updates
-
-Blurt checks GitHub for a new release every 60 seconds. An update is installed only when you are not in the middle of a run.
-
-## Notes
-
-- Windows 10 or 11.
-- If the target window runs as administrator, run Blurt as administrator too.
-- Some games and secure password fields ignore simulated keystrokes.
-
-## Build from source
-
-Requires Visual Studio C++ build tools. Run `build.bat`; the executable is written to `build\Blurt.exe`.
+To build, install the Visual Studio C++ build tools and run `build.bat`. The exe ends up in `build\Blurt.exe`.
