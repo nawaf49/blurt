@@ -1,6 +1,8 @@
+build/
 __pycache__/
 *.py[cod]
-.venv/
-venv/
-settings.json
+*.obj
+*.res
+*.pdb
+*.ilk
 *.tmp

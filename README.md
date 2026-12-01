@@ -1,18 +1,10 @@
 # Blurt
 
-Instant auto-typer for Windows. Paste text, press **F8**, and it appears in whatever window has focus.
+Instant auto-typer for Windows. Put text in the box, focus another window, press **F8**, and the text appears there immediately.
 
-- No typing delay: text lands in milliseconds.
-- Dark interface, single window, no background clutter.
-- Zero dependencies: Python 3.9+ with the standard library only.
+## Download
 
-## Run
-
-Double-click `run.bat`, or:
-
-```
-python app.py
-```
+Get `Blurt.exe` from the [latest release](https://github.com/nawaf49/blurt/releases/latest). Download it and double-click — nothing to install.
 
 ## Hotkeys
 
@@ -21,19 +13,23 @@ python app.py
 | `F8` | Blurt the text into the focused window |
 | `F9` | Stop |
 
-The hotkeys are global, so they work while another app is in front. If the **Blurt** button is used instead, Blurt returns focus to the last window before typing.
+The hotkeys are global and work while another app is in front. You can also use the buttons in the window.
 
 ## Options
 
-- **Loops** - repeat the text N times, or check `∞` for endless repeats.
-- **Gap (ms)** - per-character delay. `0` means instant.
-- **Auto-Enter** - press Enter after each pass.
-- **Paste mode** - send `Ctrl+V` instead of typing. Useful for very large text or apps that ignore synthetic keystrokes.
+- **Loops** — repeat the text N times, or check `∞` for endless repeats.
+- **Gap (ms)** — delay between passes. `0` means instant.
+- **Auto-Enter** — press Enter after each pass.
+- **Paste mode** — send `Ctrl+V` instead of typing. Useful for large text or apps that ignore synthetic keystrokes.
 
-Settings and the last text are saved to `%APPDATA%\Blurt\settings.json`.
+Settings and the last text are saved locally under `%APPDATA%\Blurt`.
 
 ## Notes
 
 - Windows 10 or 11.
-- Windows blocks synthetic input to elevated windows. If the target runs as administrator, run Blurt as administrator too.
-- Some games (raw input) and secure password fields ignore simulated keystrokes.
+- If the target window runs as administrator, run Blurt as administrator too.
+- Some games and secure password fields ignore simulated keystrokes.
+
+## Build from source
+
+Requires Visual Studio C++ build tools. Run `build.bat`; the executable is written to `build\Blurt.exe`.
