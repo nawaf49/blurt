@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.0"
+#define APP_VERSION    L"v1.3.1"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -75,6 +75,8 @@ typedef struct {
   BOOL hot_start_ok, hot_stop_ok;
   wchar_t hot_start_label[64], hot_stop_label[64];
   int capture, unit_index;
+  BOOL compact, progress_marquee;
+  int progress_pos;
   HANDLE thread, stop;
   ULONGLONG run_start;
   BOOL running, finite, inf_opt;
@@ -604,12 +606,9 @@ static void create_controls(HWND hwnd) {
   A.btn_hot_stop = CreateWindowExW(0, L"BUTTON", L"F9", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_HOT_STOP, inst, NULL);
 
-  A.progress = CreateWindowExW(0, PROGRESS_CLASSW, NULL,
-      WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
+  A.progress = CreateWindowExW(0, L"STATIC", NULL,
+      WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
       0, 0, 10, 10, hwnd, (HMENU)ID_PROGRESS, inst, NULL);
-  SetWindowTheme(A.progress, L"", L"");
-  SendMessageW(A.progress, PBM_SETBARCOLOR, 0, CLR_ACCENT);
-  SendMessageW(A.progress, PBM_SETBKCOLOR, 0, CLR_BAR_BG);
 
   apply_fonts();
 }
@@ -623,12 +622,18 @@ static void layout(void) {
   RECT rc;
   GetClientRect(A.hwnd, &rc);
   int W = rc.right, H = rc.bottom;
-  int m = S(16), gap = S(8);
-  int header_h = S(48), toolbar_h = S(30), status_h = S(24), prog_h = S(4);
+  A.compact = H < S(520);
+  int m = A.compact ? S(12) : S(16);
+  int gap = A.compact ? S(6) : S(8);
+  int outer = A.compact ? S(6) : S(8);
+  int header_h = A.compact ? S(36) : S(48);
+  int toolbar_h = A.compact ? S(26) : S(30);
+  int status_h = A.compact ? S(20) : S(24);
+  int prog_h = S(4);
 
-  set_rect(&A.rc_header, m, S(8), W - m, S(8) + header_h);
+  set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
 
-  int toolbar_y = A.rc_header.bottom + S(8);
+  int toolbar_y = A.rc_header.bottom + outer;
   set_rect(&A.rc_toolbar, m, toolbar_y, W - m, toolbar_y + toolbar_h);
 
   HDC dc = GetDC(A.hwnd);
@@ -636,8 +641,8 @@ static void layout(void) {
   const wchar_t *small_labels[5] = { L"Import", L"Export", L"Paste", L"Copy", L"Clear" };
   int small_w[5], total_w = 0;
   for (int i = 0; i < 5; i++) {
-    small_w[i] = text_w(dc, A.f_body, small_labels[i]) + S(22);
-    if (small_w[i] < S(52)) small_w[i] = S(52);
+    small_w[i] = text_w(dc, A.f_body, small_labels[i]) + (A.compact ? S(14) : S(22));
+    if (small_w[i] < (A.compact ? S(44) : S(52))) small_w[i] = A.compact ? S(44) : S(52);
     total_w += small_w[i];
   }
   ReleaseDC(A.hwnd, dc);
@@ -652,18 +657,23 @@ static void layout(void) {
   set_rect(&A.rc_count, A.rc_toolbar.left, A.rc_toolbar.top, bx - gap, A.rc_toolbar.bottom);
   if (A.rc_count.right < A.rc_count.left) A.rc_count.right = A.rc_count.left;
 
-  int gutter_w = S(34);
-  int text_y = A.rc_toolbar.bottom + S(10);
+  int gutter_w = A.compact ? S(28) : S(34);
+  int text_y = A.rc_toolbar.bottom + outer;
   int status_y = H - m - status_h;
-  int prog_y = status_y - S(8) - prog_h;
+  int prog_y = status_y - outer - prog_h;
 
-  int pad = S(10), label_h = S(12), field_h = S(24);
-  int run_w = S(320), hot_w = S(200), group_h = S(14) + label_h + S(4) + field_h;
+  int pad = A.compact ? S(8) : S(10);
+  int label_h = A.compact ? S(10) : S(12);
+  int field_h = A.compact ? S(22) : S(24);
+  int group_label = A.compact ? S(10) : S(14);
+  int run_w = A.compact ? S(262) : S(320);
+  int hot_w = A.compact ? S(130) : S(200);
+  int group_h = group_label + label_h + (A.compact ? S(2) : S(4)) + field_h;
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
-  int card_y = prog_y - S(10) - card_h;
-  int text_h = card_y - S(8) - text_y;
+  int card_y = prog_y - outer - card_h;
+  int text_h = card_y - outer - text_y;
   if (text_h < S(40)) text_h = S(40);
 
   set_rect(&A.rc_gutter, m, text_y, m + gutter_w, text_y + text_h);
@@ -690,11 +700,14 @@ static void layout(void) {
         A.rc_card.right - pad, A.rc_hot.top + group_h);
   }
 
-  int field_w = S(52), unit_w = S(92), chk_w = S(84);
-  int fy = A.rc_msg.top + label_h + S(4);
+  int field_w = A.compact ? S(44) : S(52);
+  int unit_w = A.compact ? S(76) : S(92);
+  int chk_w = A.compact ? S(70) : S(84);
+  int second_offset = A.compact ? S(82) : S(100);
+  int fy = A.rc_msg.top + group_label + label_h + (A.compact ? S(2) : S(4));
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
-  set_rect(&A.rc_seconds, A.rc_loops.right + S(100), fy,
-      A.rc_loops.right + S(100) + field_w, fy + field_h);
+  set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
+      A.rc_loops.right + second_offset + field_w, fy + field_h);
   set_rect(&A.rc_unit, A.rc_seconds.right + gap, fy,
       A.rc_seconds.right + gap + unit_w, fy + field_h);
   MoveWindow(A.edit_loops, A.rc_loops.left, A.rc_loops.top,
@@ -706,7 +719,7 @@ static void layout(void) {
   MoveWindow(A.chk_inf, A.rc_loops.right + gap, fy,
       chk_w, field_h, TRUE);
 
-  int hy = A.rc_hot.top + label_h + S(4);
+  int hy = fy;
   int hot_btn_w = (A.rc_hot.right - A.rc_hot.left - gap) / 2;
   set_rect(&A.rc_hot_start, A.rc_hot.left, hy,
       A.rc_hot.left + hot_btn_w, hy + field_h);
@@ -730,6 +743,10 @@ static void layout(void) {
 
 /* ---------- painting ---------- */
 static void paint(HDC dc, RECT client) {
+  int gl = A.compact ? S(10) : S(14);
+  int lh = A.compact ? S(10) : S(12);
+  int vo = A.compact ? S(2) : S(4);
+  int sep = A.compact ? S(6) : S(8);
   fill_rect(dc, client, brush_bg());
 
   hline(dc, A.rc_header.left, A.rc_header.bottom - 1,
@@ -750,27 +767,27 @@ static void paint(HDC dc, RECT client) {
   fill_rect(dc, A.rc_card, A.b_panel);
   flat_frame(dc, A.rc_card, CLR_BORDER);
   if (A.rc_hot.left > A.rc_msg.right) {
-    vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + S(8),
-          A.rc_card.bottom - A.rc_card.top - S(16), CLR_BORDER);
+    vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + sep,
+          A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_BORDER);
   } else if (A.rc_hot.top > A.rc_msg.bottom) {
-    hline(dc, A.rc_card.left + S(8), (A.rc_msg.bottom + A.rc_hot.top) / 2,
-          A.rc_card.right - A.rc_card.left - S(16), CLR_BORDER);
+    hline(dc, A.rc_card.left + sep, (A.rc_msg.bottom + A.rc_hot.top) / 2,
+          A.rc_card.right - A.rc_card.left - sep * 2, CLR_BORDER);
   }
 
+  int label_y = A.rc_msg.top + gl + vo;
   RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
-                 A.rc_msg.top + S(2) + S(14) };
+                 A.rc_msg.top + S(2) + gl };
   draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   group.top = A.rc_hot.top + S(2);
-  group.bottom = group.top + S(14);
+  group.bottom = group.top + gl;
   draw_str(dc, L"HOTKEYS", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-  RECT lr = { A.rc_msg.left, A.rc_msg.top + S(16), A.rc_loops.right,
-              A.rc_msg.top + S(16) + S(12) };
+  RECT lr = { A.rc_msg.left, label_y, A.rc_loops.right, label_y + lh };
   draw_str(dc, L"Loops", lr, A.f_sub, CLR_FAINT, DT_LEFT | DT_TOP | DT_SINGLELINE);
   wchar_t sec_label[64];
   StringCchPrintfW(sec_label, 64, L"%s per message",
       UNIT_NAMES[A.unit_index < 0 ? 0 : (A.unit_index > 5 ? 5 : A.unit_index)]);
-  RECT sr = { A.rc_seconds.left, lr.top, A.rc_unit.right, lr.bottom };
+  RECT sr = { A.rc_seconds.left, label_y, A.rc_unit.right, label_y + lh };
   draw_str(dc, sec_label, sr, A.f_sub, CLR_FAINT, DT_LEFT | DT_TOP | DT_SINGLELINE);
 
   fill_rect(dc, A.rc_loops, A.b_bg);
@@ -778,14 +795,15 @@ static void paint(HDC dc, RECT client) {
   fill_rect(dc, A.rc_seconds, A.b_bg);
   flat_frame(dc, A.rc_seconds, CLR_BORDER);
 
-  RECT start_label = { A.rc_hot_start.left, A.rc_hot.top + S(16),
-                       A.rc_hot_start.right, A.rc_hot.top + S(16) + S(12) };
-  RECT stop_label = { A.rc_hot_stop.left, A.rc_hot.top + S(16),
-                      A.rc_hot_stop.right, A.rc_hot.top + S(16) + S(12) };
-  draw_str(dc, L"Start hotkey", start_label, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_TOP | DT_SINGLELINE);
-  draw_str(dc, L"Stop hotkey", stop_label, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_TOP | DT_SINGLELINE);
+  int hot_label_y = A.rc_hot.top + gl + vo;
+  RECT start_label = { A.rc_hot_start.left, hot_label_y,
+                       A.rc_hot_start.right, hot_label_y + lh };
+  RECT stop_label = { A.rc_hot_stop.left, hot_label_y,
+                      A.rc_hot_stop.right, hot_label_y + lh };
+  draw_str(dc, A.compact ? L"Start key" : L"Start hotkey", start_label, A.f_sub, CLR_FAINT,
+      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+  draw_str(dc, A.compact ? L"Stop key" : L"Stop hotkey", stop_label, A.f_sub, CLR_FAINT,
+      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   wchar_t c1[32], c2[32], count[96];
   fmt_int(A.chars, c1, 32);
@@ -839,6 +857,31 @@ static void draw_line_numbers(HDC dc, RECT item) {
 static void draw_item(LPDRAWITEMSTRUCT d) {
   HDC dc = d->hDC;
   BOOL pressed = (d->itemState & ODS_SELECTED) != 0;
+
+  if (d->CtlID == ID_PROGRESS) {
+    RECT r = d->rcItem;
+    fill_rect(dc, r, A.b_bg);
+    flat_frame(dc, r, CLR_BORDER);
+    RECT inner = { r.left + 1, r.top + 1, r.right - 1, r.bottom - 1 };
+    if (inner.right <= inner.left) return;
+    if (A.progress_marquee) {
+      int span = (inner.right - inner.left) / 3;
+      if (span < S(24)) span = S(24);
+      ULONGLONG phase = (GetTickCount64() / 20) % (ULONGLONG)(inner.right - inner.left + span);
+      RECT seg = inner;
+      seg.left = inner.left + (int)phase - span;
+      seg.right = seg.left + span;
+      if (seg.left < inner.left) seg.left = inner.left;
+      if (seg.right > inner.right) seg.right = inner.right;
+      if (seg.right > seg.left) fill_rect(dc, seg, A.b_accent);
+    } else if (A.progress_pos > 0) {
+      int w = (inner.right - inner.left) * A.progress_pos / 100;
+      if (w > inner.right - inner.left) w = inner.right - inner.left;
+      RECT seg = { inner.left, inner.top, inner.left + w, inner.bottom };
+      fill_rect(dc, seg, A.b_accent);
+    }
+    return;
+  }
 
   if (d->CtlID == ID_GUTTER) {
     fill_rect(dc, d->rcItem, A.b_panel2);
@@ -1067,9 +1110,10 @@ static void start_typing(void) {
   A.run_start = GetTickCount64();
   A.thread = CreateThread(NULL, 0, typing_thread, run, 0, NULL);
 
-  SendMessageW(A.progress, PBM_SETMARQUEE, FALSE, 0);
-  SendMessageW(A.progress, PBM_SETPOS, 0, 0);
-  if (run->infinite) SendMessageW(A.progress, PBM_SETMARQUEE, TRUE, 30);
+  A.progress_pos = 0;
+  A.progress_marquee = run->infinite;
+  InvalidateRect(A.progress, NULL, FALSE);
+  if (run->infinite) SetTimer(A.hwnd, 2, 50, NULL);
   set_state(L"Typing", TONE_BUSY);
   set_status(L"Sending text to the focused window.", TONE_BUSY);
 }
@@ -1077,8 +1121,10 @@ static void start_typing(void) {
 static void finish_run(int passes, int status) {
   ULONGLONG elapsed = GetTickCount64() - A.run_start;
   A.running = FALSE;
-  SendMessageW(A.progress, PBM_SETMARQUEE, FALSE, 0);
-  if (A.finite && status == 0) SendMessageW(A.progress, PBM_SETPOS, 100, 0);
+  KillTimer(A.hwnd, 2);
+  A.progress_marquee = FALSE;
+  A.progress_pos = (A.finite && status == 0) ? 100 : A.progress_pos;
+  InvalidateRect(A.progress, NULL, FALSE);
 
   if (status == 1) {
     wchar_t c[32], msg[128];
@@ -1655,7 +1701,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     case WM_APP_PROGRESS:
       A.typed = (int)lParam;
-      if (A.finite) SendMessageW(A.progress, PBM_SETPOS, (WPARAM)wParam, 0);
+      if (A.finite) {
+        A.progress_pos = clamp_i((int)wParam, 0, 100);
+        InvalidateRect(A.progress, NULL, FALSE);
+      }
       break;
     case WM_APP_ERROR: {
       wchar_t *text = (wchar_t *)lParam;
@@ -1674,9 +1723,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     case WM_TIMER:
       if (wParam == 1) maybe_apply_update();
+      else if (wParam == 2 && A.progress_marquee) InvalidateRect(A.progress, NULL, FALSE);
       break;
     case WM_CLOSE:
       KillTimer(hwnd, 1);
+      KillTimer(hwnd, 2);
       if (A.update_stop) SetEvent(A.update_stop);
       if (A.running) {
         SetEvent(A.stop);
