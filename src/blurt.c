@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.1"
+#define APP_VERSION    L"v1.3.2"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -37,12 +37,12 @@ enum {
 enum { TONE_MUTED, TONE_OK, TONE_WARN, TONE_ERROR, TONE_BUSY };
 
 static const COLORREF CLR_BG      = RGB(18, 20, 24);
-static const COLORREF CLR_PANEL   = RGB(25, 28, 34);
-static const COLORREF CLR_PANEL2  = RGB(32, 36, 43);
-static const COLORREF CLR_BORDER  = RGB(52, 58, 69);
-static const COLORREF CLR_TEXT    = RGB(235, 238, 242);
-static const COLORREF CLR_MUTED   = RGB(156, 164, 177);
-static const COLORREF CLR_FAINT   = RGB(105, 113, 126);
+static const COLORREF CLR_PANEL   = RGB(30, 34, 41);
+static const COLORREF CLR_PANEL2  = RGB(38, 43, 52);
+static const COLORREF CLR_BORDER  = RGB(64, 72, 85);
+static const COLORREF CLR_TEXT    = RGB(240, 242, 246);
+static const COLORREF CLR_MUTED   = RGB(174, 182, 194);
+static const COLORREF CLR_FAINT   = RGB(126, 135, 149);
 static const COLORREF CLR_ACCENT  = RGB(92, 139, 227);
 static const COLORREF CLR_ACCENT_PRESS = RGB(76, 116, 198);
 static const COLORREF CLR_BAR_BG  = RGB(14, 16, 20);
@@ -662,13 +662,13 @@ static void layout(void) {
   int status_y = H - m - status_h;
   int prog_y = status_y - outer - prog_h;
 
-  int pad = A.compact ? S(8) : S(10);
+  int pad = A.compact ? S(8) : S(12);
   int label_h = A.compact ? S(10) : S(12);
-  int field_h = A.compact ? S(22) : S(24);
-  int group_label = A.compact ? S(10) : S(14);
+  int field_h = A.compact ? S(22) : S(26);
+  int group_label = A.compact ? S(10) : S(16);
   int run_w = A.compact ? S(262) : S(320);
   int hot_w = A.compact ? S(130) : S(200);
-  int group_h = group_label + label_h + (A.compact ? S(2) : S(4)) + field_h;
+  int group_h = group_label + label_h + (A.compact ? S(2) : S(6)) + field_h;
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -704,7 +704,7 @@ static void layout(void) {
   int unit_w = A.compact ? S(76) : S(92);
   int chk_w = A.compact ? S(70) : S(84);
   int second_offset = A.compact ? S(82) : S(100);
-  int fy = A.rc_msg.top + group_label + label_h + (A.compact ? S(2) : S(4));
+  int fy = A.rc_msg.top + group_label + label_h + (A.compact ? S(2) : S(6));
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
   set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
       A.rc_loops.right + second_offset + field_w, fy + field_h);
@@ -743,9 +743,9 @@ static void layout(void) {
 
 /* ---------- painting ---------- */
 static void paint(HDC dc, RECT client) {
-  int gl = A.compact ? S(10) : S(14);
+  int gl = A.compact ? S(10) : S(16);
   int lh = A.compact ? S(10) : S(12);
-  int vo = A.compact ? S(2) : S(4);
+  int vo = A.compact ? S(2) : S(6);
   int sep = A.compact ? S(6) : S(8);
   fill_rect(dc, client, brush_bg());
 
