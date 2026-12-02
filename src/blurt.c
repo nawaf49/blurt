@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.2"
+#define APP_VERSION    L"v1.3.3"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -39,7 +39,8 @@ enum { TONE_MUTED, TONE_OK, TONE_WARN, TONE_ERROR, TONE_BUSY };
 static const COLORREF CLR_BG      = RGB(18, 20, 24);
 static const COLORREF CLR_PANEL   = RGB(30, 34, 41);
 static const COLORREF CLR_PANEL2  = RGB(38, 43, 52);
-static const COLORREF CLR_BORDER  = RGB(64, 72, 85);
+static const COLORREF CLR_EDIT    = RGB(24, 27, 33);
+static const COLORREF CLR_BORDER  = RGB(72, 81, 95);
 static const COLORREF CLR_TEXT    = RGB(240, 242, 246);
 static const COLORREF CLR_MUTED   = RGB(174, 182, 194);
 static const COLORREF CLR_FAINT   = RGB(126, 135, 149);
@@ -62,10 +63,10 @@ static const double UNIT_SECONDS[6] = {
 typedef struct {
   HWND hwnd, text, gutter, edit_loops, edit_seconds, chk_inf;
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import;
-  HWND btn_hot_start, btn_hot_stop, unit, progress;
+  HWND btn_hot_start, btn_hot_stop, unit, unit_popup, progress;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
-  HBRUSH b_bg, b_panel, b_panel2, b_accent, b_accent_press, b_danger_bg, b_chip;
-  RECT rc_text, rc_gutter, rc_toolbar, rc_count, rc_card, rc_msg, rc_hot;
+  HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_press, b_danger_bg, b_chip;
+  RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_count, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_hot_start, rc_hot_stop;
   RECT rc_progress, rc_status, rc_header;
   int dpi, base_dpi, chars, words, typed;
@@ -74,7 +75,7 @@ typedef struct {
   UINT hot_start_vk, hot_start_mods, hot_stop_vk, hot_stop_mods;
   BOOL hot_start_ok, hot_stop_ok;
   wchar_t hot_start_label[64], hot_stop_label[64];
-  int capture, unit_index;
+  int capture, unit_index, unit_hover;
   BOOL compact, progress_marquee;
   int progress_pos;
   HANDLE thread, stop;
@@ -86,6 +87,8 @@ typedef struct {
 } App;
 
 static App A;
+static BOOL unit_popup_ready;
+static BOOL focus_to_unit;
 
 static void maybe_apply_update(void);
 
@@ -482,6 +485,7 @@ static void init_brushes(void) {
   A.b_bg = CreateSolidBrush(CLR_BG);
   A.b_panel = CreateSolidBrush(CLR_PANEL);
   A.b_panel2 = CreateSolidBrush(CLR_PANEL2);
+  A.b_edit = CreateSolidBrush(CLR_EDIT);
   A.b_accent = CreateSolidBrush(CLR_ACCENT);
   A.b_accent_press = CreateSolidBrush(CLR_ACCENT_PRESS);
   A.b_danger_bg = CreateSolidBrush(CLR_DANGER_BG);
@@ -580,12 +584,8 @@ static void create_controls(HWND hwnd) {
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_CENTER,
       0, 0, 10, 10, hwnd, (HMENU)ID_SECONDS, inst, NULL);
 
-  A.unit = CreateWindowExW(0, L"COMBOBOX", NULL,
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+  A.unit = CreateWindowExW(0, L"BUTTON", UNIT_NAMES[0], style,
       0, 0, 10, 10, hwnd, (HMENU)ID_UNIT, inst, NULL);
-  for (int i = 0; i < 6; i++) SendMessageW(A.unit, CB_ADDSTRING, 0, (LPARAM)UNIT_NAMES[i]);
-  SendMessageW(A.unit, CB_SETCURSEL, 0, 0);
-  SetWindowTheme(A.unit, L"DarkMode_Explorer", NULL);
 
   A.chk_inf = CreateWindowExW(0, L"BUTTON", L"Infinite", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_INF, inst, NULL);
@@ -667,17 +667,20 @@ static void layout(void) {
   int field_h = A.compact ? S(22) : S(26);
   int group_label = A.compact ? S(10) : S(16);
   int run_w = A.compact ? S(262) : S(320);
-  int hot_w = A.compact ? S(130) : S(200);
+  int min_hot_w = A.compact ? S(130) : S(200);
   int group_h = group_label + label_h + (A.compact ? S(2) : S(6)) + field_h;
   int avail = W - 2 * m - 2 * pad - gap;
-  BOOL side_by_side = avail >= run_w + hot_w;
+  BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
   int card_y = prog_y - outer - card_h;
   int text_h = card_y - outer - text_y;
   if (text_h < S(40)) text_h = S(40);
 
-  set_rect(&A.rc_gutter, m, text_y, m + gutter_w, text_y + text_h);
-  set_rect(&A.rc_text, A.rc_gutter.right, text_y, W - m, text_y + text_h);
+  int editor_right = W - m;
+  int editor_bottom = text_y + text_h;
+  set_rect(&A.rc_editor, m, text_y, editor_right, editor_bottom);
+  set_rect(&A.rc_gutter, m + 1, text_y + 1, m + gutter_w, editor_bottom - 1);
+  set_rect(&A.rc_text, m + gutter_w + 1, text_y + 1, editor_right - 1, editor_bottom - 1);
   MoveWindow(A.gutter, A.rc_gutter.left, A.rc_gutter.top,
       A.rc_gutter.right - A.rc_gutter.left, A.rc_gutter.bottom - A.rc_gutter.top, TRUE);
   MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
@@ -689,6 +692,7 @@ static void layout(void) {
 
   set_rect(&A.rc_card, m, card_y, W - m, card_y + card_h);
   if (side_by_side) {
+    int hot_w = A.rc_card.right - pad - (A.rc_card.left + pad + run_w + gap);
     set_rect(&A.rc_msg, A.rc_card.left + pad, A.rc_card.top + pad,
         A.rc_msg.left + run_w, A.rc_card.bottom - pad);
     set_rect(&A.rc_hot, A.rc_msg.right + gap, A.rc_card.top + pad,
@@ -710,10 +714,12 @@ static void layout(void) {
       A.rc_loops.right + second_offset + field_w, fy + field_h);
   set_rect(&A.rc_unit, A.rc_seconds.right + gap, fy,
       A.rc_seconds.right + gap + unit_w, fy + field_h);
-  MoveWindow(A.edit_loops, A.rc_loops.left, A.rc_loops.top,
-      A.rc_loops.right - A.rc_loops.left, A.rc_loops.bottom - A.rc_loops.top, TRUE);
-  MoveWindow(A.edit_seconds, A.rc_seconds.left, A.rc_seconds.top,
-      A.rc_seconds.right - A.rc_seconds.left, A.rc_seconds.bottom - A.rc_seconds.top, TRUE);
+  MoveWindow(A.edit_loops, A.rc_loops.left + 1, A.rc_loops.top + 1,
+      A.rc_loops.right - A.rc_loops.left - 2,
+      A.rc_loops.bottom - A.rc_loops.top - 2, TRUE);
+  MoveWindow(A.edit_seconds, A.rc_seconds.left + 1, A.rc_seconds.top + 1,
+      A.rc_seconds.right - A.rc_seconds.left - 2,
+      A.rc_seconds.bottom - A.rc_seconds.top - 2, TRUE);
   MoveWindow(A.unit, A.rc_unit.left, A.rc_unit.top,
       A.rc_unit.right - A.rc_unit.left, A.rc_unit.bottom - A.rc_unit.top, TRUE);
   MoveWindow(A.chk_inf, A.rc_loops.right + gap, fy,
@@ -757,12 +763,10 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-  RECT editor = { A.rc_gutter.left, A.rc_gutter.top, A.rc_text.right, A.rc_text.bottom };
-  fill_rect(dc, A.rc_gutter, A.b_panel2);
-  fill_rect(dc, A.rc_text, A.b_panel2);
-  flat_frame(dc, editor, (GetFocus() == A.text) ? CLR_ACCENT : CLR_BORDER);
-  vline(dc, A.rc_text.left - 1, A.rc_gutter.top,
-        A.rc_gutter.bottom - A.rc_gutter.top, CLR_BORDER);
+  fill_rect(dc, A.rc_editor, A.b_edit);
+  flat_frame(dc, A.rc_editor, (GetFocus() == A.text) ? CLR_ACCENT : CLR_BORDER);
+  vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
+        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_BORDER);
 
   fill_rect(dc, A.rc_card, A.b_panel);
   flat_frame(dc, A.rc_card, CLR_BORDER);
@@ -890,6 +894,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_INF) {
+    fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
     int box = S(14);
     RECT b = { d->rcItem.left + S(1),
                d->rcItem.top + (d->rcItem.bottom - d->rcItem.top - box) / 2, 0, 0 };
@@ -912,6 +917,26 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     RECT tr = { b.right + S(6), d->rcItem.top, d->rcItem.right, d->rcItem.bottom };
     draw_str(dc, label, tr, A.f_body, on ? CLR_TEXT : CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    return;
+  }
+
+  if (d->CtlID == ID_UNIT) {
+    fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
+    flat_frame(dc, d->rcItem, CLR_BORDER);
+    RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
+                d->rcItem.right - S(18), d->rcItem.bottom };
+    int ui = A.unit_index < 0 ? 0 : (A.unit_index > 5 ? 5 : A.unit_index);
+    draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, CLR_TEXT,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    int cx = d->rcItem.right - S(12);
+    int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
+    HPEN pen = CreatePen(PS_SOLID, S(1), CLR_MUTED);
+    HGDIOBJ op = SelectObject(dc, pen);
+    MoveToEx(dc, cx - S(3), cy - S(1), NULL);
+    LineTo(dc, cx, cy + S(2));
+    LineTo(dc, cx + S(3), cy - S(1));
+    SelectObject(dc, op);
+    DeleteObject(pen);
     return;
   }
 
@@ -971,7 +996,7 @@ static void load_settings(void) {
   SetWindowTextW(A.edit_seconds, buf);
   unit = (int)GetPrivateProfileIntW(L"ui", L"unit", 0, ini);
   A.unit_index = clamp_i(unit, 0, 5);
-  SendMessageW(A.unit, CB_SETCURSEL, A.unit_index, 0);
+  SetWindowTextW(A.unit, UNIT_NAMES[A.unit_index]);
 
   UINT start_mods = (UINT)GetPrivateProfileIntW(L"ui", L"hot_start_mods", 0, ini);
   UINT start_vk = (UINT)GetPrivateProfileIntW(L"ui", L"hot_start_vk", VK_F8, ini);
@@ -1044,6 +1069,135 @@ static void save_settings(void) {
     file_write_utf8(txt, text);
     free(text);
   }
+}
+
+/* ---------- unit picker ---------- */
+static int unit_row_height(void) { return S(24); }
+
+static int unit_row_at(HWND h, int y) {
+  int row_h = unit_row_height();
+  RECT rc;
+  GetClientRect(h, &rc);
+  if (y < 1 || y >= rc.bottom - 1) return -1;
+  int idx = (y - 1) / row_h;
+  return idx >= 0 && idx <= 5 ? idx : -1;
+}
+
+static void close_unit_popup(void) {
+  HWND h = A.unit_popup;
+  if (!h) return;
+  A.unit_popup = NULL;
+  unit_popup_ready = FALSE;
+  focus_to_unit = TRUE;
+  DestroyWindow(h);
+  focus_to_unit = FALSE;
+  if (A.unit && IsWindowVisible(A.unit)) SetFocus(A.unit);
+}
+
+static void choose_unit(int idx) {
+  if (idx < 0 || idx > 5) return;
+  A.unit_index = idx;
+  SetWindowTextW(A.unit, UNIT_NAMES[idx]);
+  save_settings();
+  InvalidateRect(A.unit, NULL, TRUE);
+  close_unit_popup();
+}
+
+static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      fill_rect(dc, rc, A.b_panel);
+      flat_frame(dc, rc, CLR_BORDER);
+      int row_h = unit_row_height();
+      for (int i = 0; i < 6; i++) {
+        RECT r = { 1, 1 + i * row_h, rc.right - 1, 1 + (i + 1) * row_h };
+        if (i == A.unit_hover) fill_rect(dc, r, A.b_panel2);
+        if (i == A.unit_index) {
+          RECT bar = { r.left, r.top + S(3), r.left + S(2), r.bottom - S(3) };
+          fill_rect(dc, bar, A.b_accent);
+        }
+        RECT tr = { r.left + S(10), r.top, r.right - S(6), r.bottom };
+        draw_str(dc, UNIT_NAMES[i], tr, A.f_body,
+            i == A.unit_index ? CLR_TEXT : CLR_MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (i < 5)
+          hline(dc, r.left + S(8), r.bottom, r.right - r.left - S(16), CLR_BORDER);
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_MOUSEMOVE: {
+      int idx = unit_row_at(hwnd, GET_Y_LPARAM(lp));
+      if (idx != A.unit_hover) {
+        A.unit_hover = idx;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    }
+    case WM_LBUTTONDOWN:
+      SetCapture(hwnd);
+      return 0;
+    case WM_LBUTTONUP: {
+      ReleaseCapture();
+      int idx = unit_row_at(hwnd, GET_Y_LPARAM(lp));
+      if (idx >= 0) choose_unit(idx);
+      else close_unit_popup();
+      return 0;
+    }
+    case WM_KEYDOWN: {
+      int idx = A.unit_hover;
+      if (wp == VK_UP) idx = idx <= 0 ? 5 : idx - 1;
+      else if (wp == VK_DOWN) idx = idx >= 5 ? 0 : idx + 1;
+      else if (wp == VK_HOME) idx = 0;
+      else if (wp == VK_END) idx = 5;
+      else if (wp == VK_RETURN) { choose_unit(A.unit_hover); return 0; }
+      else if (wp == VK_ESCAPE) { close_unit_popup(); return 0; }
+      else return 0;
+      if (idx != A.unit_hover) {
+        A.unit_hover = idx;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    }
+    case WM_ACTIVATE:
+      if (unit_popup_ready && LOWORD(wp) == WA_INACTIVE) close_unit_popup();
+      return 0;
+    case WM_KILLFOCUS:
+      if (unit_popup_ready) close_unit_popup();
+      return 0;
+    case WM_DESTROY:
+      if (A.unit_popup == hwnd) A.unit_popup = NULL;
+      unit_popup_ready = FALSE;
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void open_unit_popup(void) {
+  if (A.unit_popup) { close_unit_popup(); return; }
+  RECT b, wa;
+  GetWindowRect(A.unit, &b);
+  work_area(&wa);
+  int row_h = unit_row_height();
+  int w = b.right - b.left;
+  int h = row_h * 6 + 2;
+  int x = b.left;
+  int y = b.bottom + S(2);
+  if (y + h > wa.bottom) y = b.top - h - S(2);
+  A.unit_popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+      L"BlurtUnitPopup", L"", WS_POPUP, x, y, w, h, A.hwnd, NULL,
+      GetModuleHandleW(NULL), NULL);
+  if (!A.unit_popup) return;
+  A.unit_hover = A.unit_index;
+  unit_popup_ready = FALSE;
+  ShowWindow(A.unit_popup, SW_SHOW);
+  SetFocus(A.unit_popup);
+  unit_popup_ready = TRUE;
+  InvalidateRect(A.unit_popup, NULL, TRUE);
 }
 
 /* ---------- actions ---------- */
@@ -1576,9 +1730,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       HDC dc = (HDC)wParam;
       HWND ctl = (HWND)lParam;
       BOOL enabled = IsWindowEnabled(ctl);
+      BOOL editor = ctl == A.text;
       SetTextColor(dc, enabled ? CLR_TEXT : CLR_FAINT);
-      SetBkColor(dc, CLR_BG);
-      return (LRESULT)A.b_bg;
+      SetBkColor(dc, editor ? CLR_EDIT : CLR_BG);
+      return (LRESULT)(editor ? A.b_edit : A.b_bg);
     }
     case WM_DRAWITEM:
       draw_item((LPDRAWITEMSTRUCT)lParam);
@@ -1587,11 +1742,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       int id = LOWORD(wParam);
       int code = HIWORD(wParam);
       if (id == ID_TEXT && (code == EN_CHANGE || code == EN_VSCROLL)) { update_count(); break; }
-      if (id == ID_UNIT && code == CBN_SELCHANGE) {
-        A.unit_index = (int)SendMessageW(A.unit, CB_GETCURSEL, 0, 0);
-        InvalidateRect(A.hwnd, &A.rc_card, FALSE);
-        break;
-      }
       if (id == ID_LOOPS && code == EN_CHANGE) {
         wchar_t buf[16];
         GetWindowTextW(A.edit_loops, buf, 16);
@@ -1613,6 +1763,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           set_status(on ? L"No loop limit." : L"Loop count set to 1.", TONE_MUTED);
           break;
         }
+        case ID_UNIT:
+          open_unit_popup();
+          break;
         case ID_HOT_START:
         case ID_HOT_STOP: {
           A.capture = id;
@@ -1693,7 +1846,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       return 0;
     }
     case WM_SETFOCUS:
-      if (!A.running && !A.capture) SetFocus(A.text);
+      if (!A.running && !A.capture && !focus_to_unit) SetFocus(A.text);
       break;
     case WM_HOTKEY:
       if (wParam == 1) start_typing();
@@ -1728,6 +1881,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_CLOSE:
       KillTimer(hwnd, 1);
       KillTimer(hwnd, 2);
+      close_unit_popup();
       if (A.update_stop) SetEvent(A.update_stop);
       if (A.running) {
         SetEvent(A.stop);
@@ -1744,9 +1898,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (A.update_thread) CloseHandle(A.update_thread);
       if (A.update_stop) CloseHandle(A.update_stop);
       free(A.update_path);
-      HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_accent,
+      HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_edit, A.b_accent,
                            A.b_accent_press, A.b_danger_bg, A.b_chip };
-      for (int i = 0; i < 7; i++) DeleteObject(brushes[i]);
+      for (int i = 0; i < 8; i++) DeleteObject(brushes[i]);
       HFONT fonts[] = { A.f_title, A.f_sub, A.f_body, A.f_chip, A.f_button, A.f_mono };
       for (int i = 0; i < 6; i++) DeleteObject(fonts[i]);
       PostQuitMessage(0);
@@ -1769,6 +1923,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
   A.dpi = 96;
   A.base_dpi = 96;
+
+  HANDLE once = CreateMutexW(NULL, TRUE, L"Local\\Blurt-SingleInstance");
+  if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND old = FindWindowW(CLASS_NAME, NULL);
+    if (old) {
+      ShowWindow(old, SW_RESTORE);
+      SetForegroundWindow(old);
+    }
+    return 0;
+  }
+
+  WNDCLASSEXW popup;
+  ZeroMemory(&popup, sizeof(popup));
+  popup.cbSize = sizeof(popup);
+  popup.lpfnWndProc = unit_popup_proc;
+  popup.hInstance = inst;
+  popup.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  popup.lpszClassName = L"BlurtUnitPopup";
+  RegisterClassExW(&popup);
 
   WNDCLASSEXW wc;
   ZeroMemory(&wc, sizeof(wc));
