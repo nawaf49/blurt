@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.4"
+#define APP_VERSION    L"v1.3.5"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -76,7 +76,7 @@ typedef struct {
   BOOL hot_start_ok, hot_stop_ok;
   wchar_t hot_start_label[64], hot_stop_label[64];
   int capture, unit_index, unit_hover;
-  BOOL compact, progress_marquee;
+  BOOL compact, progress_marquee, syncing_loops;
   int progress_pos;
   HANDLE thread, stop;
   ULONGLONG run_start;
@@ -90,6 +90,7 @@ static App A;
 static HANDLE app_mutex;
 static BOOL unit_popup_ready;
 static BOOL focus_to_unit;
+static BOOL editor_scroll_shown = TRUE;
 static int cleanup_ticks;
 
 static void maybe_apply_update(void);
@@ -457,10 +458,75 @@ static void set_state(const wchar_t *text, int tone) {
 
 static BOOL is_checked(HWND h) { (void)h; return A.inf_opt; }
 
-static void set_checked(HWND h, BOOL on) {
-  (void)h;
-  A.inf_opt = on;
-  InvalidateRect(A.chk_inf, NULL, TRUE);
+static void set_infinite(BOOL on, BOOL update_text) {
+  if (A.inf_opt != on) {
+    A.inf_opt = on;
+    InvalidateRect(A.chk_inf, NULL, TRUE);
+  }
+  if (update_text) {
+    wchar_t cur[16], buf[16];
+    GetWindowTextW(A.edit_loops, cur, 16);
+    StringCchPrintfW(buf, 16, L"%d", on ? 0 : 1);
+    if (wcscmp(cur, buf) != 0) {
+      A.syncing_loops = TRUE;
+      SetWindowTextW(A.edit_loops, buf);
+      A.syncing_loops = FALSE;
+    }
+  }
+}
+
+static void sync_loops_status(void) {
+  wchar_t buf[16], msg[96];
+  GetWindowTextW(A.edit_loops, buf, 16);
+  int v = _wtoi(buf);
+  if (A.inf_opt) {
+    set_status(L"Loops is 0. Infinite is on.", TONE_MUTED);
+  } else {
+    StringCchPrintfW(msg, 96, L"Infinite is off. Loops set to %d.", v);
+    set_status(msg, TONE_MUTED);
+  }
+}
+
+static void set_editor_margins(void) {
+  RECT cr;
+  RECT fmt;
+  int px = S(8), py = S(8);
+  if (!A.text) return;
+  GetClientRect(A.text, &cr);
+  fmt.left = px;
+  fmt.top = py;
+  fmt.right = cr.right - px;
+  fmt.bottom = cr.bottom - py;
+  if (fmt.right < fmt.left) fmt.right = fmt.left;
+  if (fmt.bottom < fmt.top) fmt.bottom = fmt.top;
+  SendMessageW(A.text, EM_SETRECT, 0, (LPARAM)&fmt);
+}
+
+static void sync_editor_scrollbar(BOOL force) {
+  HDC dc;
+  HGDIOBJ old;
+  TEXTMETRICW tm;
+  int lines, avail;
+  BOOL show;
+
+  if (!A.text || A.rc_text.bottom <= A.rc_text.top) return;
+  dc = GetDC(A.text);
+  old = SelectObject(dc, A.f_mono);
+  GetTextMetricsW(dc, &tm);
+  SelectObject(dc, old);
+  ReleaseDC(A.text, dc);
+
+  lines = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
+  avail = (A.rc_text.bottom - A.rc_text.top) - S(16);
+  show = lines * (int)tm.tmHeight > avail;
+  if (show != editor_scroll_shown) {
+    editor_scroll_shown = show;
+    ShowScrollBar(A.text, SB_VERT, show);
+    ShowScrollBar(A.text, SB_HORZ, FALSE);
+    InvalidateRect(A.text, NULL, TRUE);
+    force = TRUE;
+  }
+  if (force) set_editor_margins();
 }
 
 static void update_count(void) {
@@ -478,6 +544,7 @@ static void update_count(void) {
   free(buf);
   A.chars = len;
   A.words = words;
+  sync_editor_scrollbar(FALSE);
   InvalidateRect(A.hwnd, &A.rc_toolbar, FALSE);
   InvalidateRect(A.gutter, NULL, TRUE);
 }
@@ -570,7 +637,7 @@ static void create_controls(HWND hwnd) {
 
   A.text = CreateWindowExW(0, L"EDIT", NULL,
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOHSCROLL |
-      ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL | WS_HSCROLL,
+      ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL,
       0, 0, 10, 10, hwnd, (HMENU)ID_TEXT, inst, NULL);
   SendMessageW(A.text, EM_SETLIMITTEXT, 0x7FFFFFFE, 0);
   SetWindowTheme(A.text, L"DarkMode_Explorer", NULL);
@@ -687,23 +754,23 @@ static void layout(void) {
       A.rc_gutter.right - A.rc_gutter.left, A.rc_gutter.bottom - A.rc_gutter.top, TRUE);
   MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
       A.rc_text.right - A.rc_text.left, A.rc_text.bottom - A.rc_text.top, TRUE);
-  RECT fmt;
-  set_rect(&fmt, S(8), S(6), A.rc_text.right - A.rc_text.left - S(10),
-      A.rc_text.bottom - A.rc_text.top - S(6));
-  SendMessageW(A.text, EM_SETRECTNP, 0, (LPARAM)&fmt);
+  sync_editor_scrollbar(TRUE);
 
   set_rect(&A.rc_card, m, card_y, W - m, card_y + card_h);
-  if (side_by_side) {
-    int hot_w = A.rc_card.right - pad - (A.rc_card.left + pad + run_w + gap);
-    set_rect(&A.rc_msg, A.rc_card.left + pad, A.rc_card.top + pad,
-        A.rc_msg.left + run_w, A.rc_card.bottom - pad);
-    set_rect(&A.rc_hot, A.rc_msg.right + gap, A.rc_card.top + pad,
-        A.rc_hot.left + hot_w, A.rc_card.bottom - pad);
-  } else {
-    set_rect(&A.rc_msg, A.rc_card.left + pad, A.rc_card.top + pad,
-        A.rc_card.right - pad, A.rc_card.top + pad + group_h);
-    set_rect(&A.rc_hot, A.rc_card.left + pad, A.rc_msg.bottom + gap,
-        A.rc_card.right - pad, A.rc_hot.top + group_h);
+  {
+    int inner_left = A.rc_card.left + pad;
+    int inner_right = A.rc_card.right - pad;
+    int inner_top = A.rc_card.top + pad;
+    int inner_bottom = A.rc_card.bottom - pad;
+    if (side_by_side) {
+      int msg_right = inner_left + run_w;
+      set_rect(&A.rc_msg, inner_left, inner_top, msg_right, inner_bottom);
+      set_rect(&A.rc_hot, msg_right + gap, inner_top, inner_right, inner_bottom);
+    } else {
+      set_rect(&A.rc_msg, inner_left, inner_top, inner_right, inner_top + group_h);
+      set_rect(&A.rc_hot, inner_left, A.rc_msg.bottom + gap,
+          inner_right, A.rc_msg.bottom + gap + group_h);
+    }
   }
 
   int field_w = A.compact ? S(44) : S(52);
@@ -784,6 +851,8 @@ static void paint(HDC dc, RECT client) {
   RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
                  A.rc_msg.top + S(2) + gl };
   draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  group.left = A.rc_hot.left;
+  group.right = A.rc_hot.right;
   group.top = A.rc_hot.top + S(2);
   group.bottom = group.top + gl;
   draw_str(dc, L"HOTKEYS", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -848,7 +917,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
   GetTextMetricsW(dc, &tm);
   int line_h = tm.tmHeight;
   for (int i = 0; first + i < count; i++) {
-    int y = item.top + i * line_h;
+    int y = item.top + S(8) + i * line_h;
     if (y >= item.bottom) break;
     if (y + line_h < item.top) continue;
     wchar_t num[32];
@@ -989,10 +1058,16 @@ static void load_settings(void) {
   loops = (int)GetPrivateProfileIntW(L"ui", L"loops", 1, ini);
   if (loops < 0) loops = 0;
   infinite = (int)GetPrivateProfileIntW(L"ui", L"infinite", loops == 0 ? 1 : 0, ini);
-  if (loops == 0) infinite = 1;
+  if (infinite || loops == 0) {
+    loops = 0;
+    infinite = 1;
+  } else {
+    infinite = 0;
+  }
   StringCchPrintfW(buf, 128, L"%d", loops);
   SetWindowTextW(A.edit_loops, buf);
   A.inf_opt = infinite != 0;
+  sync_loops_status();
 
   GetPrivateProfileStringW(L"ui", L"seconds", L"0", buf, 128, ini);
   SetWindowTextW(A.edit_seconds, buf);
@@ -1039,6 +1114,7 @@ static void save_settings(void) {
   config_path(txt, MAX_PATH, L"last.txt");
 
   GetWindowTextW(A.edit_loops, buf, 128);
+  if (A.inf_opt || !buf[0]) StringCchCopyW(buf, 128, A.inf_opt ? L"0" : L"1");
   WritePrivateProfileStringW(L"ui", L"loops", buf, ini);
   GetWindowTextW(A.edit_seconds, buf, 128);
   WritePrivateProfileStringW(L"ui", L"seconds", buf, ini);
@@ -1253,7 +1329,7 @@ static void start_typing(void) {
   if (!run) { free(raw); return; }
   run->text = raw;
   run->len = len;
-  run->loops = read_int(A.edit_loops, 1, 1, 999999);
+  run->loops = A.inf_opt ? 0 : read_int(A.edit_loops, 1, 1, 999999);
   run->delay = delay_ms();
   run->infinite = A.inf_opt;
   run->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -1759,23 +1835,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (id == ID_TEXT && (code == EN_CHANGE || code == EN_VSCROLL)) { update_count(); break; }
       if (id == ID_LOOPS && code == EN_CHANGE) {
         wchar_t buf[16];
+        if (A.syncing_loops) break;
         GetWindowTextW(A.edit_loops, buf, 16);
+        if (!buf[0]) break;
         int v = _wtoi(buf);
-        if (v == 0 && !A.inf_opt) {
-          set_checked(A.chk_inf, TRUE);
-          set_status(L"Loops set to 0 - running without a limit.", TONE_MUTED);
-        } else if (v > 0 && A.inf_opt) {
-          set_checked(A.chk_inf, FALSE);
+        set_infinite(v == 0, FALSE);
+        sync_loops_status();
+        break;
+      }
+      if (id == ID_LOOPS && code == EN_KILLFOCUS) {
+        wchar_t buf[16];
+        GetWindowTextW(A.edit_loops, buf, 16);
+        if (!buf[0]) {
+          A.syncing_loops = TRUE;
+          SetWindowTextW(A.edit_loops, A.inf_opt ? L"0" : L"1");
+          A.syncing_loops = FALSE;
         }
+        sync_loops_status();
         break;
       }
       if (code != BN_CLICKED) break;
       switch (id) {
         case ID_INF: {
-          BOOL on = !A.inf_opt;
-          set_checked(A.chk_inf, on);
-          SetWindowTextW(A.edit_loops, on ? L"0" : L"1");
-          set_status(on ? L"No loop limit." : L"Loop count set to 1.", TONE_MUTED);
+          set_infinite(!A.inf_opt, TRUE);
+          sync_loops_status();
           break;
         }
         case ID_UNIT:
