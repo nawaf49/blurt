@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.3"
+#define APP_VERSION    L"v1.3.4"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -87,8 +87,10 @@ typedef struct {
 } App;
 
 static App A;
+static HANDLE app_mutex;
 static BOOL unit_popup_ready;
 static BOOL focus_to_unit;
+static int cleanup_ticks;
 
 static void maybe_apply_update(void);
 
@@ -1358,61 +1360,54 @@ static int version_newer(const wchar_t *tag, const wchar_t *cur) {
   return version_num(tag) > version_num(cur);
 }
 
-static wchar_t *json_string(const char *json, const char *key) {
-  char keyq[128];
-  const char *p = json, *q, *end;
-  int len;
-  wchar_t *out;
-  if (strlen(key) + 4 > sizeof(keyq)) return NULL;
-  StringCchPrintfA(keyq, sizeof(keyq), "\"%s\"", key);
-  while ((p = strstr(p, keyq)) != NULL) {
-    q = p + strlen(keyq);
-    while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
-    if (*q != ':') { p++; continue; }
-    q++;
-    while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
-    if (*q != '"') { p++; continue; }
-    q++;
-    end = strchr(q, '"');
-    if (!end) return NULL;
-    len = (int)(end - q);
-    out = malloc((len + 1) * sizeof(wchar_t));
-    if (!out) return NULL;
-    MultiByteToWideChar(CP_UTF8, 0, q, len, out, len);
-    out[len] = 0;
-    return out;
-  }
-  return NULL;
-}
+/* The /releases/latest redirect names the newest tag without using the API,
+   so polling stays fast and never runs into an hourly rate limit. */
+static wchar_t *latest_tag(void) {
+  HINTERNET sess, conn, req;
+  DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+  DWORD status = 0, len;
+  wchar_t loc[512];
+  wchar_t *tag = NULL;
 
-static wchar_t *asset_url(const char *json) {
-  const char *p = json;
-  for (;;) {
-    wchar_t *name = json_string(p, "name");
-    if (!name) return NULL;
-    if (wcscmp(name, L"Blurt.exe") == 0) {
-      free(name);
-      return json_string(p, "browser_download_url");
+  sess = WinHttpOpen(L"Blurt-Updater/1.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!sess) return NULL;
+  WinHttpSetTimeouts(sess, 5000, 5000, 5000, 15000);
+  conn = WinHttpConnect(sess, L"github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+  if (!conn) { WinHttpCloseHandle(sess); return NULL; }
+  req = WinHttpOpenRequest(conn, L"GET", L"/nawaf49/blurt/releases/latest",
+      NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+  if (!req) { WinHttpCloseHandle(conn); WinHttpCloseHandle(sess); return NULL; }
+  WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
+  if (WinHttpSendRequest(req,
+      L"User-Agent: Blurt\r\nAccept: text/html\r\n", (DWORD)-1,
+      WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+      WinHttpReceiveResponse(req, NULL)) {
+    len = sizeof(status);
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX) &&
+        status >= 300 && status < 400) {
+      len = sizeof(loc);
+      if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+          WINHTTP_HEADER_NAME_BY_INDEX, loc, &len, WINHTTP_NO_HEADER_INDEX)) {
+        wchar_t *p = wcsstr(loc, L"/releases/tag/");
+        if (p) {
+          wchar_t *end;
+          p += 14;
+          tag = _wcsdup(p);
+          if (tag) {
+            end = wcspbrk(tag, L"?#");
+            if (end) *end = 0;
+            if (!tag[0]) { free(tag); tag = NULL; }
+          }
+        }
+      }
     }
-    free(name);
-    p = strstr(p, "\"name\"");
-    if (!p) return NULL;
-    p += 6;
   }
-}
-
-static BOOL split_url(const wchar_t *url, wchar_t *host, DWORD hostcch, wchar_t *path, DWORD pathcch) {
-  const wchar_t *p = wcsstr(url, L"://");
-  const wchar_t *slash;
-  size_t n;
-  if (!p) return FALSE;
-  p += 3;
-  slash = wcschr(p, L'/');
-  if (!slash) return FALSE;
-  n = (size_t)(slash - p);
-  if (n == 0 || n >= hostcch) return FALSE;
-  if (FAILED(StringCchCopyNW(host, hostcch, p, n))) return FALSE;
-  return SUCCEEDED(StringCchCopyW(path, pathcch, slash));
+  WinHttpCloseHandle(req);
+  WinHttpCloseHandle(conn);
+  WinHttpCloseHandle(sess);
+  return tag;
 }
 
 static char *http_get(const wchar_t *host, const wchar_t *path, DWORD *out_size) {
@@ -1434,7 +1429,7 @@ static char *http_get(const wchar_t *host, const wchar_t *path, DWORD *out_size)
   if (!req) { WinHttpCloseHandle(conn); WinHttpCloseHandle(sess); free(buf); return NULL; }
   WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
   if (!WinHttpSendRequest(req,
-      L"User-Agent: Blurt-Updater\r\nAccept: application/vnd.github+json\r\n", (DWORD)-1,
+      L"User-Agent: Blurt\r\nAccept: */*\r\n", (DWORD)-1,
       WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
       !WinHttpReceiveResponse(req, NULL)) {
     WinHttpCloseHandle(req); WinHttpCloseHandle(conn); WinHttpCloseHandle(sess); free(buf); return NULL;
@@ -1468,26 +1463,21 @@ static char *http_get(const wchar_t *host, const wchar_t *path, DWORD *out_size)
 static DWORD WINAPI update_thread(LPVOID param) {
   (void)param;
   for (;;) {
-    DWORD json_size = 0, exe_size = 0;
-    char *json, *exe;
-    wchar_t *tag, *url, host[256], path[MAX_PATH], temp[MAX_PATH], dest[MAX_PATH];
+    DWORD exe_size = 0;
+    char *exe;
+    wchar_t *tag, path[MAX_PATH], temp[MAX_PATH], dest[MAX_PATH];
     HANDLE f;
 
     if (WaitForSingleObject(A.update_stop, 60000) == WAIT_OBJECT_0) break;
 
-    json = http_get(L"api.github.com", L"/repos/nawaf49/blurt/releases/latest", &json_size);
-    if (!json) continue;
-    tag = json_string(json, "tag_name");
-    if (!tag || !version_newer(tag, APP_VERSION)) {
-      free(tag); free(json); continue;
-    }
+    tag = latest_tag();
+    if (!tag) continue;
+    if (!version_newer(tag, APP_VERSION)) { free(tag); continue; }
+    StringCchPrintfW(path, MAX_PATH,
+        L"/nawaf49/blurt/releases/download/%s/Blurt.exe", tag);
     free(tag);
-    url = asset_url(json);
-    free(json);
-    if (!url || !split_url(url, host, 256, path, MAX_PATH)) { free(url); continue; }
-    free(url);
 
-    exe = http_get(host, path, &exe_size);
+    exe = http_get(L"github.com", path, &exe_size);
     if (!exe || exe_size < 10000 || exe[0] != 'M' || exe[1] != 'Z') {
       free(exe); continue;
     }
@@ -1503,6 +1493,8 @@ static DWORD WINAPI update_thread(LPVOID param) {
         A.update_path = _wcsdup(dest);
         A.update_ready = TRUE;
         PostMessageW(A.hwnd, WM_APP_UPDATE, 0, 0);
+        free(exe);
+        break;
       }
     }
     free(exe);
@@ -1510,64 +1502,87 @@ static DWORD WINAPI update_thread(LPVOID param) {
   return 0;
 }
 
+static void discard_update(void) {
+  if (A.update_path) DeleteFileW(A.update_path);
+  free(A.update_path);
+  A.update_path = NULL;
+  A.update_ready = FALSE;
+}
+
+static BOOL cleanup_update_files(void) {
+  wchar_t old_path[MAX_PATH];
+  if (!GetModuleFileNameW(NULL, old_path, MAX_PATH)) return TRUE;
+  StringCchCatW(old_path, MAX_PATH, L".old");
+  if (!DeleteFileW(old_path) && GetLastError() == ERROR_FILE_NOT_FOUND) return TRUE;
+  return GetFileAttributesW(old_path) == INVALID_FILE_ATTRIBUTES;
+}
+
+/* Rename the running exe aside, put the new one in its place and start it.
+   Renaming a running image is allowed on the same volume, so no helper
+   process or script is needed. */
 static void maybe_apply_update(void) {
-  wchar_t exe_path[MAX_PATH], temp[MAX_PATH], bat[MAX_PATH], line[1024], cmd[1024];
-  wchar_t *src, *dst;
-  char *ansi;
-  int bytes;
-  FILE *sf;
+  wchar_t exe_path[MAX_PATH], new_path[MAX_PATH], old_path[MAX_PATH], cmd[MAX_PATH + 4];
+  wchar_t dir[MAX_PATH], *slash;
   STARTUPINFOW si;
   PROCESS_INFORMATION pi;
+  HANDLE f;
+  LARGE_INTEGER size;
 
   if (!A.update_ready || A.running || !A.update_path) return;
-  if (GetModuleFileNameW(NULL, exe_path, MAX_PATH) == 0) return;
-  GetTempPathW(MAX_PATH, temp);
-  StringCchPrintfW(bat, MAX_PATH, L"%sblurt_apply.bat", temp);
-  src = A.update_path;
-  dst = exe_path;
+  if (!GetModuleFileNameW(NULL, exe_path, MAX_PATH)) return;
+  StringCchCopyW(dir, MAX_PATH, exe_path);
+  slash = wcsrchr(dir, L'\\');
+  if (slash) *slash = 0;
+  StringCchPrintfW(new_path, MAX_PATH, L"%s.new", exe_path);
+  StringCchPrintfW(old_path, MAX_PATH, L"%s.old", exe_path);
 
-  StringCchPrintfW(line, 1024,
-      L"@echo off\r\n"
-      L":wait\r\n"
-      L"tasklist /FI \"PID eq %lu\" | findstr /I /C:\"%lu\" >nul\r\n"
-      L"if not errorlevel 1 (\r\n"
-      L"  ping -n 2 127.0.0.1 >nul\r\n"
-      L"  goto wait\r\n"
-      L")\r\n"
-      L"copy /Y \"%s\" \"%s\" >nul\r\n"
-      L"del \"%s\" >nul\r\n"
-      L"start \"\" \"%s\"\r\n"
-      L"del \"%%~f0\"\r\n",
-      (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentProcessId(),
-      src, dst, src, dst);
-
-  if (_wfopen_s(&sf, bat, L"wb") != 0) return;
-  bytes = WideCharToMultiByte(CP_ACP, 0, line, -1, NULL, 0, NULL, NULL);
-  ansi = bytes > 0 ? malloc(bytes) : NULL;
-  if (ansi && bytes > 0) {
-    WideCharToMultiByte(CP_ACP, 0, line, -1, ansi, bytes, NULL, NULL);
-    fwrite(ansi, 1, bytes - 1, sf);
+  f = CreateFileW(A.update_path, GENERIC_READ, FILE_SHARE_READ, NULL,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (f == INVALID_HANDLE_VALUE) { discard_update(); return; }
+  if (!GetFileSizeEx(f, &size) || size.QuadPart < 10000) {
+    CloseHandle(f);
+    discard_update();
+    return;
   }
-  free(ansi);
-  fclose(sf);
+  CloseHandle(f);
+
+  if (!CopyFileW(A.update_path, new_path, FALSE)) {
+    set_status(L"Update ready, but Blurt's folder is not writable.", TONE_WARN);
+    discard_update();
+    return;
+  }
+
+  DeleteFileW(old_path);
+  if (!MoveFileExW(exe_path, old_path, MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileW(new_path);
+    set_status(L"Could not install the update. Close other copies of Blurt.", TONE_WARN);
+    discard_update();
+    return;
+  }
+  if (!MoveFileExW(new_path, exe_path, MOVEFILE_REPLACE_EXISTING)) {
+    MoveFileExW(old_path, exe_path, MOVEFILE_REPLACE_EXISTING);
+    DeleteFileW(new_path);
+    set_status(L"Could not install the update.", TONE_WARN);
+    discard_update();
+    return;
+  }
+
+  discard_update();
+
+  /* Let the new copy claim the single-instance slot before this one exits. */
+  if (app_mutex) { CloseHandle(app_mutex); app_mutex = NULL; }
 
   ZeroMemory(&si, sizeof(si));
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
-  si.wShowWindow = SW_HIDE;
+  si.wShowWindow = SW_SHOWNOACTIVATE;
   ZeroMemory(&pi, sizeof(pi));
-  StringCchPrintfW(cmd, 1024, L"cmd.exe /c \"%s\"", bat);
-  if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE,
-      CREATE_NO_WINDOW | DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
-    DeleteFileW(bat);
-    return;
+  StringCchPrintfW(cmd, MAX_PATH + 4, L"\"%s\"", exe_path);
+  if (CreateProcessW(exe_path, cmd, NULL, NULL, FALSE, 0, NULL,
+      dir[0] ? dir : NULL, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
   }
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-
-  A.update_ready = FALSE;
-  free(A.update_path);
-  A.update_path = NULL;
   PostMessageW(A.hwnd, WM_CLOSE, 0, 0);
 }
 
@@ -1875,8 +1890,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (!A.running) maybe_apply_update();
       break;
     case WM_TIMER:
-      if (wParam == 1) maybe_apply_update();
-      else if (wParam == 2 && A.progress_marquee) InvalidateRect(A.progress, NULL, FALSE);
+      if (wParam == 1) {
+        maybe_apply_update();
+        if (cleanup_ticks > 0) {
+          if (cleanup_update_files()) cleanup_ticks = 0;
+          else cleanup_ticks--;
+        }
+      } else if (wParam == 2 && A.progress_marquee) {
+        InvalidateRect(A.progress, NULL, FALSE);
+      }
       break;
     case WM_CLOSE:
       KillTimer(hwnd, 1);
@@ -1924,15 +1946,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   A.dpi = 96;
   A.base_dpi = 96;
 
-  HANDLE once = CreateMutexW(NULL, TRUE, L"Local\\Blurt-SingleInstance");
-  if (once && GetLastError() == ERROR_ALREADY_EXISTS) {
+  app_mutex = CreateMutexW(NULL, TRUE, L"Local\\Blurt-SingleInstance");
+  if (app_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND old = FindWindowW(CLASS_NAME, NULL);
     if (old) {
       ShowWindow(old, SW_RESTORE);
       SetForegroundWindow(old);
     }
+    CloseHandle(app_mutex);
     return 0;
   }
+  if (!cleanup_update_files()) cleanup_ticks = 5;
 
   WNDCLASSEXW popup;
   ZeroMemory(&popup, sizeof(popup));
