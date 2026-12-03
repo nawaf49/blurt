@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.11"
+#define APP_VERSION    L"v1.3.12"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -750,7 +750,7 @@ static void layout(void) {
   int min_hot_w = A.compact ? S(130) : S(200);
   int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
-  int field_gap = A.compact ? S(9) : S(11);
+  int field_gap = A.compact ? S(12) : S(14);
   int group_h = group_label + label_h + field_gap +
       field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
@@ -1053,11 +1053,6 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     COLORREF marker = capturing ? CLR_ACCENT : (active ? CLR_OK : CLR_WARN);
     fill_rect(dc, d->rcItem, capturing ? A.b_accent : (pressed ? A.b_panel : A.b_panel2));
     flat_frame(dc, d->rcItem, capturing ? CLR_ACCENT : marker);
-    HBRUSH mark = CreateSolidBrush(marker);
-    RECT strip = { d->rcItem.left + S(1), d->rcItem.top + S(1),
-                   d->rcItem.left + S(3), d->rcItem.bottom - S(1) };
-    if (strip.right > strip.left && strip.bottom > strip.top) FillRect(dc, &strip, mark);
-    DeleteObject(mark);
     wchar_t hot_label[96];
     GetWindowTextW(d->hwndItem, hot_label, 96);
     RECT tr = d->rcItem;
