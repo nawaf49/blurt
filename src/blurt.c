@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.12"
+#define APP_VERSION    L"v1.3.13"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -44,6 +44,9 @@ static const COLORREF CLR_BORDER  = RGB(72, 81, 95);
 static const COLORREF CLR_TEXT    = RGB(240, 242, 246);
 static const COLORREF CLR_MUTED   = RGB(174, 182, 194);
 static const COLORREF CLR_FAINT   = RGB(126, 135, 149);
+static const COLORREF CLR_STATUS  = RGB(199, 207, 219);
+static const COLORREF CLR_GUTTER_DIM = RGB(89, 98, 112);
+static const COLORREF CLR_ACCENT_SOFT = RGB(32, 50, 80);
 static const COLORREF CLR_ACCENT  = RGB(92, 139, 227);
 static const COLORREF CLR_ACCENT_PRESS = RGB(76, 116, 198);
 static const COLORREF CLR_BAR_BG  = RGB(14, 16, 20);
@@ -70,7 +73,7 @@ typedef struct {
   RECT rc_loops, rc_seconds, rc_unit, rc_hot_start, rc_hot_stop;
   RECT rc_msg_hint, rc_hot_hint;
   RECT rc_progress, rc_status, rc_header;
-  int dpi, base_dpi, chars, words, typed;
+  int dpi, base_dpi, chars, words, lines, typed;
   wchar_t status[256], state[48];
   int status_tone, state_tone;
   UINT hot_start_vk, hot_start_mods, hot_stop_vk, hot_stop_mods;
@@ -152,6 +155,10 @@ static COLORREF tone_color(int tone) {
   if (tone == TONE_ERROR) return CLR_DANGER;
   if (tone == TONE_BUSY) return CLR_ACCENT;
   return CLR_MUTED;
+}
+
+static COLORREF status_color(int tone) {
+  return tone == TONE_MUTED ? CLR_STATUS : tone_color(tone);
 }
 
 static void fmt_int(long long n, wchar_t *out, size_t cch) {
@@ -544,9 +551,23 @@ static void update_count(void) {
     if (!space && !in_word) { words++; in_word = TRUE; }
     else if (space) in_word = FALSE;
   }
+  int lines = 0;
+  BOOL line_has_text = FALSE;
+  for (int i = 0; i < len; i++) {
+    wchar_t ch = buf[i];
+    if (ch == L'\r' || ch == L'\n') {
+      if (line_has_text) lines++;
+      line_has_text = FALSE;
+      if (ch == L'\r' && i + 1 < len && buf[i + 1] == L'\n') i++;
+    } else if (!iswspace(ch)) {
+      line_has_text = TRUE;
+    }
+  }
+  if (line_has_text) lines++;
   free(buf);
   A.chars = len;
   A.words = words;
+  A.lines = lines;
   sync_editor_scrollbar(FALSE);
   InvalidateRect(A.hwnd, &A.rc_toolbar, FALSE);
   InvalidateRect(A.gutter, NULL, TRUE);
@@ -911,11 +932,17 @@ static void paint(HDC dc, RECT client) {
       (A.hot_start_ok && A.hot_stop_ok) ? CLR_FAINT : CLR_WARN,
       DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  wchar_t c1[32], c2[32], count[96];
+  wchar_t c1[32], c2[32], c3[32], count[128], count_short[128];
   fmt_int(A.chars, c1, 32);
   fmt_int(A.words, c2, 32);
-  StringCchPrintfW(count, 96, L"%s chars - %s words", c1, c2);
-  draw_str(dc, count, A.rc_count, A.f_sub, CLR_FAINT,
+  fmt_int(A.lines, c3, 32);
+  StringCchPrintfW(count, 128, L"%s chars - %s words - %s lines", c1, c2, c3);
+  const wchar_t *count_text = count;
+  if (text_w(dc, A.f_sub, count) > A.rc_count.right - A.rc_count.left) {
+    StringCchPrintfW(count_short, 128, L"%s ch - %s wd - %s ln", c1, c2, c3);
+    count_text = count_short;
+  }
+  draw_str(dc, count_text, A.rc_count, A.f_sub, CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   int bw = text_w(dc, A.f_chip, A.state) + S(26);
@@ -935,9 +962,26 @@ static void paint(HDC dc, RECT client) {
 
   if (A.status[0] && A.rc_status.right > pr.right + S(10)) {
     RECT msg = { pr.right + S(10), A.rc_status.top, A.rc_status.right, A.rc_status.bottom };
-    draw_str(dc, A.status, msg, A.f_sub, tone_color(A.status_tone),
+    draw_str(dc, A.status, msg, A.f_sub, status_color(A.status_tone),
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
+}
+
+static BOOL line_is_blank(int line, int idx) {
+  int len = (int)SendMessageW(A.text, EM_LINELENGTH, (WPARAM)idx, 0);
+  if (len <= 0) return TRUE;
+  int cap = len > 512 ? 512 : len;
+  wchar_t *buf = malloc(((size_t)cap + 1) * sizeof(wchar_t));
+  if (!buf) return FALSE;
+  buf[0] = (wchar_t)cap;
+  int n = (int)SendMessageW(A.text, EM_GETLINE, (WPARAM)line, (LPARAM)buf);
+  if (n > cap) n = cap;
+  BOOL blank = TRUE;
+  for (int i = 0; i < n; i++) {
+    if (!iswspace(buf[i])) { blank = FALSE; break; }
+  }
+  free(buf);
+  return blank;
 }
 
 static void draw_line_numbers(HDC dc, RECT item) {
@@ -959,7 +1003,9 @@ static void draw_line_numbers(HDC dc, RECT item) {
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d.", first + i + 1);
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
-    draw_str(dc, num, r, A.f_mono, CLR_FAINT, DT_RIGHT | DT_TOP | DT_SINGLELINE);
+    draw_str(dc, num, r, A.f_mono,
+        line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT,
+        DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   SelectObject(dc, of);
 }
@@ -1051,13 +1097,19 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     BOOL capturing = (A.capture == d->CtlID);
     BOOL active = d->CtlID == ID_HOT_START ? A.hot_start_ok : A.hot_stop_ok;
     COLORREF marker = capturing ? CLR_ACCENT : (active ? CLR_OK : CLR_WARN);
-    fill_rect(dc, d->rcItem, capturing ? A.b_accent : (pressed ? A.b_panel : A.b_panel2));
-    flat_frame(dc, d->rcItem, capturing ? CLR_ACCENT : marker);
+    if (capturing) {
+      HBRUSH b = CreateSolidBrush(CLR_ACCENT_SOFT);
+      fill_rect(dc, d->rcItem, b);
+      DeleteObject(b);
+    } else {
+      fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
+    }
+    flat_frame(dc, d->rcItem, marker);
     wchar_t hot_label[96];
     GetWindowTextW(d->hwndItem, hot_label, 96);
     RECT tr = d->rcItem;
     tr.left += S(4);
-    draw_str(dc, hot_label, tr, A.f_button, capturing ? CLR_DARK : CLR_TEXT,
+    draw_str(dc, hot_label, tr, A.f_button, CLR_TEXT,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     return;
   }
