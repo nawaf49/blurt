@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.5"
+#define APP_VERSION    L"v1.3.6"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -56,6 +56,9 @@ static const COLORREF CLR_WARN    = RGB(222, 177, 96);
 static const wchar_t *UNIT_NAMES[6] = {
   L"seconds", L"minutes", L"hours", L"days", L"months", L"years"
 };
+static const wchar_t *UNIT_TITLES[6] = {
+  L"Seconds", L"Minutes", L"Hours", L"Days", L"Months", L"Years"
+};
 static const double UNIT_SECONDS[6] = {
   1.0, 60.0, 3600.0, 86400.0, 2592000.0, 31536000.0
 };
@@ -68,6 +71,7 @@ typedef struct {
   HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_press, b_danger_bg, b_chip;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_count, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_hot_start, rc_hot_stop;
+  RECT rc_msg_hint, rc_hot_hint;
   RECT rc_progress, rc_status, rc_header;
   int dpi, base_dpi, chars, words, typed;
   wchar_t status[256], state[48];
@@ -466,31 +470,33 @@ static void set_infinite(BOOL on, BOOL update_text) {
   if (update_text) {
     wchar_t cur[16], buf[16];
     GetWindowTextW(A.edit_loops, cur, 16);
-    StringCchPrintfW(buf, 16, L"%d", on ? 0 : 1);
+    StringCchCopyW(buf, 16, on ? L"\x221E" : L"1");
     if (wcscmp(cur, buf) != 0) {
       A.syncing_loops = TRUE;
       SetWindowTextW(A.edit_loops, buf);
       A.syncing_loops = FALSE;
     }
   }
+  EnableWindow(A.edit_loops, !A.inf_opt);
 }
 
 static void sync_loops_status(void) {
   wchar_t buf[16], msg[96];
+  if (A.inf_opt) {
+    set_status(L"Infinite is on.", TONE_MUTED);
+    return;
+  }
   GetWindowTextW(A.edit_loops, buf, 16);
   int v = _wtoi(buf);
-  if (A.inf_opt) {
-    set_status(L"Loops is 0. Infinite is on.", TONE_MUTED);
-  } else {
-    StringCchPrintfW(msg, 96, L"Infinite is off. Loops set to %d.", v);
-    set_status(msg, TONE_MUTED);
-  }
+  if (v < 1) v = 1;
+  StringCchPrintfW(msg, 96, L"Infinite is off. Loops set to %d.", v);
+  set_status(msg, TONE_MUTED);
 }
 
 static void set_editor_margins(void) {
   RECT cr;
   RECT fmt;
-  int px = S(8), py = S(8);
+  int px = S(12), py = S(10);
   if (!A.text) return;
   GetClientRect(A.text, &cr);
   fmt.left = px;
@@ -682,6 +688,29 @@ static void create_controls(HWND hwnd) {
   apply_fonts();
 }
 
+static void refresh_hotkey_labels(void) {
+  wchar_t label[96];
+  if (!A.btn_hot_start || !A.btn_hot_stop) return;
+
+  if (A.capture == ID_HOT_START) {
+    SetWindowTextW(A.btn_hot_start, L"Press a key...");
+  } else if (A.compact) {
+    SetWindowTextW(A.btn_hot_start, A.hot_start_label);
+  } else {
+    StringCchPrintfW(label, 96, L"%s  change", A.hot_start_label);
+    SetWindowTextW(A.btn_hot_start, label);
+  }
+
+  if (A.capture == ID_HOT_STOP) {
+    SetWindowTextW(A.btn_hot_stop, L"Press a key...");
+  } else if (A.compact) {
+    SetWindowTextW(A.btn_hot_stop, A.hot_stop_label);
+  } else {
+    StringCchPrintfW(label, 96, L"%s  change", A.hot_stop_label);
+    SetWindowTextW(A.btn_hot_stop, label);
+  }
+}
+
 /* ---------- layout ---------- */
 static void set_rect(RECT *r, int l, int t, int right, int bottom) {
   r->left = l; r->top = t; r->right = right; r->bottom = bottom;
@@ -693,7 +722,7 @@ static void layout(void) {
   int W = rc.right, H = rc.bottom;
   A.compact = H < S(520);
   int m = A.compact ? S(12) : S(16);
-  int gap = A.compact ? S(6) : S(8);
+  int gap = A.compact ? S(10) : S(14);
   int outer = A.compact ? S(6) : S(8);
   int header_h = A.compact ? S(36) : S(48);
   int toolbar_h = A.compact ? S(26) : S(30);
@@ -726,7 +755,7 @@ static void layout(void) {
   set_rect(&A.rc_count, A.rc_toolbar.left, A.rc_toolbar.top, bx - gap, A.rc_toolbar.bottom);
   if (A.rc_count.right < A.rc_count.left) A.rc_count.right = A.rc_count.left;
 
-  int gutter_w = A.compact ? S(28) : S(34);
+  int gutter_w = A.compact ? S(34) : S(42);
   int text_y = A.rc_toolbar.bottom + outer;
   int status_y = H - m - status_h;
   int prog_y = status_y - outer - prog_h;
@@ -737,7 +766,10 @@ static void layout(void) {
   int group_label = A.compact ? S(10) : S(16);
   int run_w = A.compact ? S(262) : S(320);
   int min_hot_w = A.compact ? S(130) : S(200);
-  int group_h = group_label + label_h + (A.compact ? S(2) : S(6)) + field_h;
+  int hint_h = A.compact ? S(13) : S(14);
+  int hint_gap = A.compact ? S(2) : S(4);
+  int group_h = group_label + label_h + (A.compact ? S(2) : S(6)) +
+      field_h + hint_gap + hint_h;
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -807,12 +839,18 @@ static void layout(void) {
       A.rc_hot_stop.right - A.rc_hot_stop.left,
       A.rc_hot_stop.bottom - A.rc_hot_stop.top, TRUE);
 
+  set_rect(&A.rc_msg_hint, A.rc_msg.left, A.rc_loops.bottom + hint_gap,
+      A.rc_msg.right, A.rc_loops.bottom + hint_gap + hint_h);
+  set_rect(&A.rc_hot_hint, A.rc_hot.left, A.rc_hot_start.bottom + hint_gap,
+      A.rc_hot.right, A.rc_hot_start.bottom + hint_gap + hint_h);
+
   set_rect(&A.rc_progress, m, prog_y, W - m, prog_y + prog_h);
   MoveWindow(A.progress, A.rc_progress.left, A.rc_progress.top,
       A.rc_progress.right - A.rc_progress.left,
       A.rc_progress.bottom - A.rc_progress.top, TRUE);
   set_rect(&A.rc_status, m, status_y, W - m, status_y + status_h);
 
+  refresh_hotkey_labels();
   InvalidateRect(A.hwnd, NULL, FALSE);
 }
 
@@ -835,7 +873,7 @@ static void paint(HDC dc, RECT client) {
   fill_rect(dc, A.rc_editor, A.b_edit);
   flat_frame(dc, A.rc_editor, (GetFocus() == A.text) ? CLR_ACCENT : CLR_BORDER);
   vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
-        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_BORDER);
+        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_FAINT);
 
   fill_rect(dc, A.rc_card, A.b_panel);
   flat_frame(dc, A.rc_card, CLR_BORDER);
@@ -858,12 +896,13 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, L"HOTKEYS", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   RECT lr = { A.rc_msg.left, label_y, A.rc_loops.right, label_y + lh };
-  draw_str(dc, L"Loops", lr, A.f_sub, CLR_FAINT, DT_LEFT | DT_TOP | DT_SINGLELINE);
+  draw_str(dc, L"Loops", lr, A.f_sub, CLR_MUTED, DT_LEFT | DT_TOP | DT_SINGLELINE);
   wchar_t sec_label[64];
   StringCchPrintfW(sec_label, 64, L"%s per message",
-      UNIT_NAMES[A.unit_index < 0 ? 0 : (A.unit_index > 5 ? 5 : A.unit_index)]);
-  RECT sr = { A.rc_seconds.left, label_y, A.rc_unit.right, label_y + lh };
-  draw_str(dc, sec_label, sr, A.f_sub, CLR_FAINT, DT_LEFT | DT_TOP | DT_SINGLELINE);
+      UNIT_TITLES[A.unit_index < 0 ? 0 : (A.unit_index > 5 ? 5 : A.unit_index)]);
+  RECT sr = { A.rc_seconds.left, label_y, A.rc_msg.right, label_y + lh };
+  draw_str(dc, sec_label, sr, A.f_sub, CLR_MUTED,
+      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   fill_rect(dc, A.rc_loops, A.b_bg);
   flat_frame(dc, A.rc_loops, CLR_BORDER);
@@ -875,9 +914,19 @@ static void paint(HDC dc, RECT client) {
                        A.rc_hot_start.right, hot_label_y + lh };
   RECT stop_label = { A.rc_hot_stop.left, hot_label_y,
                       A.rc_hot_stop.right, hot_label_y + lh };
-  draw_str(dc, A.compact ? L"Start key" : L"Start hotkey", start_label, A.f_sub, CLR_FAINT,
+  draw_str(dc, A.compact ? L"Start key" : L"Start hotkey", start_label, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-  draw_str(dc, A.compact ? L"Stop key" : L"Stop hotkey", stop_label, A.f_sub, CLR_FAINT,
+  draw_str(dc, A.compact ? L"Stop key" : L"Stop hotkey", stop_label, A.f_sub, CLR_MUTED,
+      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+  wchar_t run_hint[128];
+  StringCchPrintfW(run_hint, 128, L"%s starts. %s stops. 0 = no delay.",
+      A.hot_start_ok ? A.hot_start_label : L"Start key",
+      A.hot_stop_ok ? A.hot_stop_label : L"Stop key");
+  draw_str(dc, run_hint, A.rc_msg_hint, A.f_sub, CLR_FAINT,
+      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+  draw_str(dc, L"Click to change", A.rc_hot_hint, A.f_sub,
+      (A.hot_start_ok && A.hot_stop_ok) ? CLR_FAINT : CLR_WARN,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   wchar_t c1[32], c2[32], count[96];
@@ -917,12 +966,12 @@ static void draw_line_numbers(HDC dc, RECT item) {
   GetTextMetricsW(dc, &tm);
   int line_h = tm.tmHeight;
   for (int i = 0; first + i < count; i++) {
-    int y = item.top + S(8) + i * line_h;
+    int y = item.top + S(10) + i * line_h;
     if (y >= item.bottom) break;
     if (y + line_h < item.top) continue;
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d.", first + i + 1);
-    RECT r = { item.left, y, item.right - S(4), y + line_h };
+    RECT r = { item.left, y, item.right - S(7), y + line_h };
     draw_str(dc, num, r, A.f_mono, CLR_FAINT, DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   SelectObject(dc, of);
@@ -1011,6 +1060,26 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     return;
   }
 
+  if (d->CtlID == ID_HOT_START || d->CtlID == ID_HOT_STOP) {
+    BOOL capturing = (A.capture == d->CtlID);
+    BOOL active = d->CtlID == ID_HOT_START ? A.hot_start_ok : A.hot_stop_ok;
+    COLORREF marker = capturing ? CLR_ACCENT : (active ? CLR_OK : CLR_WARN);
+    fill_rect(dc, d->rcItem, capturing ? A.b_accent : (pressed ? A.b_panel : A.b_panel2));
+    flat_frame(dc, d->rcItem, capturing ? CLR_ACCENT : marker);
+    HBRUSH mark = CreateSolidBrush(marker);
+    RECT strip = { d->rcItem.left + S(1), d->rcItem.top + S(1),
+                   d->rcItem.left + S(3), d->rcItem.bottom - S(1) };
+    if (strip.right > strip.left && strip.bottom > strip.top) FillRect(dc, &strip, mark);
+    DeleteObject(mark);
+    wchar_t hot_label[96];
+    GetWindowTextW(d->hwndItem, hot_label, 96);
+    RECT tr = d->rcItem;
+    tr.left += S(4);
+    draw_str(dc, hot_label, tr, A.f_button, capturing ? CLR_DARK : CLR_TEXT,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    return;
+  }
+
   wchar_t label[96];
   GetWindowTextW(d->hwndItem, label, 96);
   BOOL capturing = (A.capture == d->CtlID);
@@ -1038,13 +1107,9 @@ static void apply_hotkey(int id, UINT mods, UINT vk) {
   } else {
     StringCchCopyW(label, 64, L"Unavailable");
   }
-  if (id == 1) {
-    SetWindowTextW(A.btn_hot_start, label);
-    InvalidateRect(A.btn_hot_start, NULL, TRUE);
-  } else {
-    SetWindowTextW(A.btn_hot_stop, label);
-    InvalidateRect(A.btn_hot_stop, NULL, TRUE);
-  }
+  refresh_hotkey_labels();
+  if (id == 1) InvalidateRect(A.btn_hot_start, NULL, TRUE);
+  else InvalidateRect(A.btn_hot_stop, NULL, TRUE);
   InvalidateRect(A.hwnd, &A.rc_header, FALSE);
 }
 
@@ -1064,9 +1129,8 @@ static void load_settings(void) {
   } else {
     infinite = 0;
   }
-  StringCchPrintfW(buf, 128, L"%d", loops);
-  SetWindowTextW(A.edit_loops, buf);
   A.inf_opt = infinite != 0;
+  set_infinite(A.inf_opt, TRUE);
   sync_loops_status();
 
   GetPrivateProfileStringW(L"ui", L"seconds", L"0", buf, 128, ini);
@@ -1678,6 +1742,7 @@ static void restore_hotkey(int which, int id) {
 
 static void finish_capture(void) {
   A.capture = 0;
+  refresh_hotkey_labels();
   SetFocus(A.text);
 }
 
@@ -1822,9 +1887,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       HWND ctl = (HWND)lParam;
       BOOL enabled = IsWindowEnabled(ctl);
       BOOL editor = ctl == A.text;
+      BOOL dimmed = ctl == A.edit_loops && A.inf_opt;
       SetTextColor(dc, enabled ? CLR_TEXT : CLR_FAINT);
-      SetBkColor(dc, editor ? CLR_EDIT : CLR_BG);
-      return (LRESULT)(editor ? A.b_edit : A.b_bg);
+      SetBkColor(dc, editor ? CLR_EDIT : (dimmed ? CLR_PANEL : CLR_BG));
+      return (LRESULT)(editor ? A.b_edit : (dimmed ? A.b_panel : A.b_bg));
     }
     case WM_DRAWITEM:
       draw_item((LPDRAWITEMSTRUCT)lParam);
@@ -1837,9 +1903,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         wchar_t buf[16];
         if (A.syncing_loops) break;
         GetWindowTextW(A.edit_loops, buf, 16);
-        if (!buf[0]) break;
+        if (!buf[0]) {
+          set_status(L"Enter a loop count.", TONE_WARN);
+          break;
+        }
         int v = _wtoi(buf);
-        set_infinite(v == 0, FALSE);
+        set_infinite(v == 0, v == 0);
         sync_loops_status();
         break;
       }
@@ -1896,9 +1965,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           break;
         }
         case ID_CLEAR:
-          SetWindowTextW(A.text, L"");
+          if (GetWindowTextLengthW(A.text) == 0) {
+            set_status(L"Editor is already empty.", TONE_MUTED);
+            break;
+          }
+          if (MessageBoxW(hwnd, L"Clear all text? This cannot be undone.",
+              L"Clear text", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+            SetWindowTextW(A.text, L"");
+            set_status(L"Cleared.", TONE_MUTED);
+          } else {
+            set_status(L"Clear cancelled.", TONE_MUTED);
+          }
           SetFocus(A.text);
-          set_status(L"Cleared.", TONE_MUTED);
           break;
         case ID_EXPORT: {
           wchar_t path[MAX_PATH] = {0};
