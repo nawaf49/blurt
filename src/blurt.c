@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.7"
+#define APP_VERSION    L"v1.3.8"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -748,10 +748,10 @@ static void layout(void) {
   int group_label = A.compact ? S(10) : S(16);
   int run_w = A.compact ? S(262) : S(320);
   int min_hot_w = A.compact ? S(130) : S(200);
-  int hint_h = A.compact ? S(13) : S(14);
+  int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
   int group_h = group_label + label_h + (A.compact ? S(2) : S(6)) +
-      field_h + hint_gap + hint_h;
+      field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -788,15 +788,16 @@ static void layout(void) {
   }
 
   int field_w = A.compact ? S(44) : S(52);
-  int unit_w = A.compact ? S(76) : S(92);
-  int chk_w = A.compact ? S(70) : S(84);
-  int second_offset = A.compact ? S(82) : S(100);
+  int unit_w = A.compact ? S(76) : S(86);
+  int chk_w = A.compact ? S(64) : S(78);
+  int second_offset = A.compact ? S(84) : S(108);
+  int unit_gap = A.compact ? S(14) : S(18);
   int fy = A.rc_msg.top + group_label + label_h + (A.compact ? S(2) : S(6));
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
   set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
       A.rc_loops.right + second_offset + field_w, fy + field_h);
-  set_rect(&A.rc_unit, A.rc_seconds.right + gap, fy,
-      A.rc_seconds.right + gap + unit_w, fy + field_h);
+  set_rect(&A.rc_unit, A.rc_seconds.right + unit_gap, fy,
+      A.rc_seconds.right + unit_gap + unit_w, fy + field_h);
   MoveWindow(A.edit_loops, A.rc_loops.left + 1, A.rc_loops.top + 1,
       A.rc_loops.right - A.rc_loops.left - 2,
       A.rc_loops.bottom - A.rc_loops.top - 2, TRUE);
@@ -893,9 +894,9 @@ static void paint(HDC dc, RECT client) {
                        A.rc_hot_start.right, hot_label_y + lh };
   RECT stop_label = { A.rc_hot_stop.left, hot_label_y,
                       A.rc_hot_stop.right, hot_label_y + lh };
-  draw_str(dc, A.compact ? L"Start key" : L"Start hotkey", start_label, A.f_sub, CLR_MUTED,
+  draw_str(dc, A.compact ? L"Start Key" : L"Start Hotkey", start_label, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-  draw_str(dc, A.compact ? L"Stop key" : L"Stop hotkey", stop_label, A.f_sub, CLR_MUTED,
+  draw_str(dc, A.compact ? L"Stop Key" : L"Stop Hotkey", stop_label, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   wchar_t run_hint[128];
