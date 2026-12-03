@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.6"
+#define APP_VERSION    L"v1.3.7"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -54,9 +54,6 @@ static const COLORREF CLR_OK      = RGB(83, 197, 145);
 static const COLORREF CLR_WARN    = RGB(222, 177, 96);
 
 static const wchar_t *UNIT_NAMES[6] = {
-  L"seconds", L"minutes", L"hours", L"days", L"months", L"years"
-};
-static const wchar_t *UNIT_TITLES[6] = {
   L"Seconds", L"Minutes", L"Hours", L"Days", L"Months", L"Years"
 };
 static const double UNIT_SECONDS[6] = {
@@ -689,26 +686,11 @@ static void create_controls(HWND hwnd) {
 }
 
 static void refresh_hotkey_labels(void) {
-  wchar_t label[96];
   if (!A.btn_hot_start || !A.btn_hot_stop) return;
-
-  if (A.capture == ID_HOT_START) {
-    SetWindowTextW(A.btn_hot_start, L"Press a key...");
-  } else if (A.compact) {
-    SetWindowTextW(A.btn_hot_start, A.hot_start_label);
-  } else {
-    StringCchPrintfW(label, 96, L"%s  change", A.hot_start_label);
-    SetWindowTextW(A.btn_hot_start, label);
-  }
-
-  if (A.capture == ID_HOT_STOP) {
-    SetWindowTextW(A.btn_hot_stop, L"Press a key...");
-  } else if (A.compact) {
-    SetWindowTextW(A.btn_hot_stop, A.hot_stop_label);
-  } else {
-    StringCchPrintfW(label, 96, L"%s  change", A.hot_stop_label);
-    SetWindowTextW(A.btn_hot_stop, label);
-  }
+  SetWindowTextW(A.btn_hot_start,
+      A.capture == ID_HOT_START ? L"Press a key..." : A.hot_start_label);
+  SetWindowTextW(A.btn_hot_stop,
+      A.capture == ID_HOT_STOP ? L"Press a key..." : A.hot_stop_label);
 }
 
 /* ---------- layout ---------- */
@@ -897,11 +879,8 @@ static void paint(HDC dc, RECT client) {
 
   RECT lr = { A.rc_msg.left, label_y, A.rc_loops.right, label_y + lh };
   draw_str(dc, L"Loops", lr, A.f_sub, CLR_MUTED, DT_LEFT | DT_TOP | DT_SINGLELINE);
-  wchar_t sec_label[64];
-  StringCchPrintfW(sec_label, 64, L"%s per message",
-      UNIT_TITLES[A.unit_index < 0 ? 0 : (A.unit_index > 5 ? 5 : A.unit_index)]);
-  RECT sr = { A.rc_seconds.left, label_y, A.rc_msg.right, label_y + lh };
-  draw_str(dc, sec_label, sr, A.f_sub, CLR_MUTED,
+  RECT sr = { A.rc_seconds.left, label_y, A.rc_seconds.right, label_y + lh };
+  draw_str(dc, L"Delay", sr, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   fill_rect(dc, A.rc_loops, A.b_bg);
@@ -925,9 +904,10 @@ static void paint(HDC dc, RECT client) {
       A.hot_stop_ok ? A.hot_stop_label : L"Stop key");
   draw_str(dc, run_hint, A.rc_msg_hint, A.f_sub, CLR_FAINT,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-  draw_str(dc, L"Click to change", A.rc_hot_hint, A.f_sub,
+  draw_str(dc, A.compact ? L"Click to change" : L"Click either hotkey to change",
+      A.rc_hot_hint, A.f_sub,
       (A.hot_start_ok && A.hot_stop_ok) ? CLR_FAINT : CLR_WARN,
-      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+      DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   wchar_t c1[32], c2[32], count[96];
   fmt_int(A.chars, c1, 32);
