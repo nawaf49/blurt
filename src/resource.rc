@@ -4,8 +4,8 @@
 1 24 "blurt.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,3,9,0
- PRODUCTVERSION 1,3,9,0
+ FILEVERSION 1,3,10,0
+ PRODUCTVERSION 1,3,10,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "nawaf49"
             VALUE "FileDescription", "Blurt"
-            VALUE "FileVersion", "1.3.9"
+            VALUE "FileVersion", "1.3.10"
             VALUE "InternalName", "Blurt"
             VALUE "OriginalFilename", "Blurt.exe"
             VALUE "ProductName", "Blurt"
-            VALUE "ProductVersion", "1.3.9"
+            VALUE "ProductVersion", "1.3.10"
         END
     END
     BLOCK "VarFileInfo"

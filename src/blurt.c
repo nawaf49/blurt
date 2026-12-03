@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.9"
+#define APP_VERSION    L"v1.3.10"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -750,7 +750,7 @@ static void layout(void) {
   int min_hot_w = A.compact ? S(130) : S(200);
   int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
-  int field_gap = A.compact ? S(5) : S(9);
+  int field_gap = A.compact ? S(9) : S(11);
   int group_h = group_label + label_h + field_gap +
       field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
@@ -841,8 +841,8 @@ static void layout(void) {
 /* ---------- painting ---------- */
 static void paint(HDC dc, RECT client) {
   int gl = A.compact ? S(10) : S(16);
-  int lh = A.compact ? S(10) : S(12);
   int vo = A.compact ? S(2) : S(6);
+  int label_draw_h = S(17);
   int sep = A.compact ? S(6) : S(8);
   fill_rect(dc, client, brush_bg());
 
@@ -879,9 +879,9 @@ static void paint(HDC dc, RECT client) {
   group.bottom = group.top + gl;
   draw_str(dc, L"HOTKEYS", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-  RECT lr = { A.rc_msg.left, label_y, A.rc_loops.right, label_y + lh };
+  RECT lr = { A.rc_msg.left, label_y, A.rc_loops.right, label_y + label_draw_h };
   draw_str(dc, L"Loops", lr, A.f_sub, CLR_MUTED, DT_LEFT | DT_TOP | DT_SINGLELINE);
-  RECT sr = { A.rc_seconds.left, label_y, A.rc_seconds.right, label_y + lh };
+  RECT sr = { A.rc_seconds.left, label_y, A.rc_seconds.right, label_y + label_draw_h };
   draw_str(dc, L"Delay", sr, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -892,9 +892,9 @@ static void paint(HDC dc, RECT client) {
 
   int hot_label_y = A.rc_hot.top + gl + vo;
   RECT start_label = { A.rc_hot_start.left, hot_label_y,
-                       A.rc_hot_start.right, hot_label_y + lh };
+                       A.rc_hot_start.right, hot_label_y + label_draw_h };
   RECT stop_label = { A.rc_hot_stop.left, hot_label_y,
-                      A.rc_hot_stop.right, hot_label_y + lh };
+                      A.rc_hot_stop.right, hot_label_y + label_draw_h };
   draw_str(dc, A.compact ? L"Start Key" : L"Start Hotkey", start_label, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
   draw_str(dc, A.compact ? L"Stop Key" : L"Stop Hotkey", stop_label, A.f_sub, CLR_MUTED,
