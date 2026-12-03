@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.8"
+#define APP_VERSION    L"v1.3.9"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -493,7 +493,7 @@ static void sync_loops_status(void) {
 static void set_editor_margins(void) {
   RECT cr;
   RECT fmt;
-  int px = S(12), py = S(10);
+  int px = S(12), py = S(14);
   if (!A.text) return;
   GetClientRect(A.text, &cr);
   fmt.left = px;
@@ -750,7 +750,8 @@ static void layout(void) {
   int min_hot_w = A.compact ? S(130) : S(200);
   int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
-  int group_h = group_label + label_h + (A.compact ? S(2) : S(6)) +
+  int field_gap = A.compact ? S(5) : S(9);
+  int group_h = group_label + label_h + field_gap +
       field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
@@ -792,7 +793,7 @@ static void layout(void) {
   int chk_w = A.compact ? S(64) : S(78);
   int second_offset = A.compact ? S(84) : S(108);
   int unit_gap = A.compact ? S(14) : S(18);
-  int fy = A.rc_msg.top + group_label + label_h + (A.compact ? S(2) : S(6));
+  int fy = A.rc_msg.top + group_label + label_h + field_gap;
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
   set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
       A.rc_loops.right + second_offset + field_w, fy + field_h);
@@ -947,7 +948,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
   GetTextMetricsW(dc, &tm);
   int line_h = tm.tmHeight;
   for (int i = 0; first + i < count; i++) {
-    int y = item.top + S(10) + i * line_h;
+    int y = item.top + S(14) + i * line_h;
     if (y >= item.bottom) break;
     if (y + line_h < item.top) continue;
     wchar_t num[32];
