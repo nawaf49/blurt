@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.10"
+#define APP_VERSION    L"v1.3.11"
 #define CLASS_NAME     L"BlurtWindow"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -493,12 +493,12 @@ static void sync_loops_status(void) {
 static void set_editor_margins(void) {
   RECT cr;
   RECT fmt;
-  int px = S(12), py = S(14);
+  int pxl = S(8), pxr = S(12), py = S(14);
   if (!A.text) return;
   GetClientRect(A.text, &cr);
-  fmt.left = px;
+  fmt.left = pxl;
   fmt.top = py;
-  fmt.right = cr.right - px;
+  fmt.right = cr.right - pxr;
   fmt.bottom = cr.bottom - py;
   if (fmt.right < fmt.left) fmt.right = fmt.left;
   if (fmt.bottom < fmt.top) fmt.bottom = fmt.top;
@@ -943,17 +943,22 @@ static void paint(HDC dc, RECT client) {
 static void draw_line_numbers(HDC dc, RECT item) {
   int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
   int first = (int)SendMessageW(A.text, EM_GETFIRSTVISIBLELINE, 0, 0);
-  TEXTMETRICW tm;
+  RECT fmt;
   HGDIOBJ of = SelectObject(dc, A.f_mono);
-  GetTextMetricsW(dc, &tm);
-  int line_h = tm.tmHeight;
+  SendMessageW(A.text, EM_GETRECT, 0, (LPARAM)&fmt);
+  int bottom = item.top + fmt.bottom;
+  if (first < 0) first = 0;
   for (int i = 0; first + i < count; i++) {
-    int y = item.top + S(14) + i * line_h;
-    if (y >= item.bottom) break;
-    if (y + line_h < item.top) continue;
+    int idx = (int)SendMessageW(A.text, EM_LINEINDEX, first + i, 0);
+    if (idx < 0) continue;
+    LRESULT pos = SendMessageW(A.text, EM_POSFROMCHAR, (WPARAM)idx, 0);
+    if (pos == -1) continue;
+    int y = item.top + (short)HIWORD(pos);
+    if (y >= bottom) break;
+    if (y + S(18) <= item.top) continue;
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d.", first + i + 1);
-    RECT r = { item.left, y, item.right - S(7), y + line_h };
+    RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono, CLR_FAINT, DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   SelectObject(dc, of);
