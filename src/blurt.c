@@ -22,8 +22,9 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.13"
+#define APP_VERSION    L"v1.3.14"
 #define CLASS_NAME     L"BlurtWindow"
+#define CONFIRM_CLASS  L"BlurtConfirm"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
 #define WM_APP_ERROR    (WM_APP + 3)
@@ -66,9 +67,10 @@ static const double UNIT_SECONDS[6] = {
 typedef struct {
   HWND hwnd, text, gutter, edit_loops, edit_seconds, chk_inf;
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import;
-  HWND btn_hot_start, btn_hot_stop, unit, unit_popup, progress;
+  HWND btn_hot_start, btn_hot_stop, unit, unit_popup, progress, tooltip;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
-  HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_press, b_danger_bg, b_chip;
+  HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_soft,
+      b_accent_press, b_danger_bg, b_chip;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_count, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_hot_start, rc_hot_stop;
   RECT rc_msg_hint, rc_hot_hint;
@@ -96,6 +98,9 @@ static BOOL unit_popup_ready;
 static BOOL focus_to_unit;
 static BOOL editor_scroll_shown = TRUE;
 static int cleanup_ticks;
+static BOOL confirm_result, confirm_active;
+static int confirm_hover, confirm_focus;
+static RECT confirm_rc_cancel, confirm_rc_clear;
 
 static void maybe_apply_update(void);
 
@@ -580,6 +585,7 @@ static void init_brushes(void) {
   A.b_panel2 = CreateSolidBrush(CLR_PANEL2);
   A.b_edit = CreateSolidBrush(CLR_EDIT);
   A.b_accent = CreateSolidBrush(CLR_ACCENT);
+  A.b_accent_soft = CreateSolidBrush(CLR_ACCENT_SOFT);
   A.b_accent_press = CreateSolidBrush(CLR_ACCENT_PRESS);
   A.b_danger_bg = CreateSolidBrush(CLR_DANGER_BG);
   A.b_chip = CreateSolidBrush(RGB(29, 41, 66));
@@ -655,6 +661,41 @@ static void center_window(HWND hwnd) {
 }
 
 /* ---------- controls ---------- */
+static void tooltip_add(HWND tool, const wchar_t *text) {
+  if (!A.tooltip || !tool) return;
+  TOOLINFOW ti;
+  ZeroMemory(&ti, sizeof(ti));
+  ti.cbSize = sizeof(ti);
+  ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+  ti.hwnd = A.hwnd;
+  ti.uId = (UINT_PTR)tool;
+  ti.lpszText = (LPWSTR)text;
+  if (SendMessageW(A.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti)) return;
+  /* Without a Common Controls v6 manifest the control wants the older,
+     shorter TOOLINFO layout. Retry once so tooltips work either way. */
+  ti.cbSize = (UINT)(FIELD_OFFSET(TOOLINFOW, lParam) + sizeof(LPARAM));
+  SendMessageW(A.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static void create_tooltips(void) {
+  A.tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+      WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
+      A.hwnd, NULL, GetModuleHandleW(NULL), NULL);
+  if (!A.tooltip) return;
+  SetWindowTheme(A.tooltip, L"", L"");
+  SendMessageW(A.tooltip, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.tooltip, TTM_SETTIPBKCOLOR, (WPARAM)CLR_PANEL2, 0);
+  SendMessageW(A.tooltip, TTM_SETTIPTEXTCOLOR, (WPARAM)CLR_TEXT, 0);
+  SendMessageW(A.tooltip, TTM_SETMAXTIPWIDTH, 0, S(300));
+
+  tooltip_add(A.btn_import, L"Open a .txt file");
+  tooltip_add(A.btn_export, L"Save the editor text as a .txt file");
+  tooltip_add(A.btn_paste, L"Replace the editor with text from the clipboard");
+  tooltip_add(A.btn_copy, L"Copy all editor text to the clipboard");
+  tooltip_add(A.btn_clear, L"Delete all text (asks first)");
+  tooltip_add(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
+}
+
 static void create_controls(HWND hwnd) {
   HINSTANCE inst = GetModuleHandleW(NULL);
   DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW;
@@ -704,6 +745,7 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_PROGRESS, inst, NULL);
 
   apply_fonts();
+  create_tooltips();
 }
 
 static void refresh_hotkey_labels(void) {
@@ -767,7 +809,13 @@ static void layout(void) {
   int label_h = A.compact ? S(10) : S(12);
   int field_h = A.compact ? S(22) : S(26);
   int group_label = A.compact ? S(10) : S(16);
+  int field_w = A.compact ? S(44) : S(52);
+  int unit_w = A.compact ? S(76) : S(86);
+  int second_offset = A.compact ? S(84) : S(108);
+  int unit_gap = A.compact ? S(14) : S(18);
   int run_w = A.compact ? S(262) : S(320);
+  int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
+  if (run_w < run_needed) run_w = run_needed;
   int min_hot_w = A.compact ? S(130) : S(200);
   int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
@@ -809,11 +857,7 @@ static void layout(void) {
     }
   }
 
-  int field_w = A.compact ? S(44) : S(52);
-  int unit_w = A.compact ? S(76) : S(86);
   int chk_w = A.compact ? S(64) : S(78);
-  int second_offset = A.compact ? S(84) : S(108);
-  int unit_gap = A.compact ? S(14) : S(18);
   int fy = A.rc_msg.top + group_label + label_h + field_gap;
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
   set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
@@ -831,7 +875,7 @@ static void layout(void) {
   MoveWindow(A.chk_inf, A.rc_loops.right + gap, fy,
       chk_w, field_h, TRUE);
 
-  int hy = fy;
+  int hy = A.rc_hot.top + group_label + label_h + field_gap;
   int hot_btn_w = (A.rc_hot.right - A.rc_hot.left - gap) / 2;
   set_rect(&A.rc_hot_start, A.rc_hot.left, hy,
       A.rc_hot.left + hot_btn_w, hy + field_h);
@@ -876,7 +920,7 @@ static void paint(HDC dc, RECT client) {
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
   fill_rect(dc, A.rc_editor, A.b_edit);
-  flat_frame(dc, A.rc_editor, (GetFocus() == A.text) ? CLR_ACCENT : CLR_BORDER);
+  flat_frame(dc, A.rc_editor, (A.running || GetFocus() == A.text) ? CLR_ACCENT : CLR_BORDER);
   vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
         A.rc_editor.bottom - A.rc_editor.top - 2, CLR_FAINT);
 
@@ -916,9 +960,11 @@ static void paint(HDC dc, RECT client) {
                        A.rc_hot_start.right, hot_label_y + label_draw_h };
   RECT stop_label = { A.rc_hot_stop.left, hot_label_y,
                       A.rc_hot_stop.right, hot_label_y + label_draw_h };
-  draw_str(dc, A.compact ? L"Start Key" : L"Start Hotkey", start_label, A.f_sub, CLR_MUTED,
+  draw_str(dc, A.compact ? L"Start Key" : L"Start Hotkey", start_label, A.f_sub,
+      A.capture == ID_HOT_START ? CLR_TEXT : CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-  draw_str(dc, A.compact ? L"Stop Key" : L"Stop Hotkey", stop_label, A.f_sub, CLR_MUTED,
+  draw_str(dc, A.compact ? L"Stop Key" : L"Stop Hotkey", stop_label, A.f_sub,
+      A.capture == ID_HOT_STOP ? CLR_TEXT : CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   wchar_t run_hint[128];
@@ -927,9 +973,11 @@ static void paint(HDC dc, RECT client) {
       A.hot_stop_ok ? A.hot_stop_label : L"Stop key");
   draw_str(dc, run_hint, A.rc_msg_hint, A.f_sub, CLR_FAINT,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-  draw_str(dc, A.compact ? L"Click to change" : L"Click either hotkey to change",
-      A.rc_hot_hint, A.f_sub,
-      (A.hot_start_ok && A.hot_stop_ok) ? CLR_FAINT : CLR_WARN,
+  const wchar_t *hot_hint = A.capture ? L"Press a key. Esc cancels."
+      : (A.compact ? L"Click to change" : L"Click either hotkey to change");
+  draw_str(dc, hot_hint, A.rc_hot_hint, A.f_sub,
+      A.capture ? CLR_ACCENT
+          : ((A.hot_start_ok && A.hot_stop_ok) ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   wchar_t c1[32], c2[32], c3[32], count[128], count_short[128];
@@ -949,8 +997,9 @@ static void paint(HDC dc, RECT client) {
   RECT pr = A.rc_status;
   pr.right = pr.left + bw;
   if (pr.right > A.rc_status.right) pr.right = A.rc_status.right;
-  fill_rect(dc, pr, A.b_panel);
-  flat_frame(dc, pr, CLR_BORDER);
+  BOOL busy = A.state_tone == TONE_BUSY;
+  fill_rect(dc, pr, busy ? A.b_accent_soft : A.b_panel);
+  flat_frame(dc, pr, busy ? CLR_ACCENT : CLR_BORDER);
   RECT dot = { pr.left + S(8), pr.top + (pr.bottom - pr.top - S(6)) / 2,
                pr.left + S(14), pr.top + (pr.bottom - pr.top - S(6)) / 2 + S(6) };
   HBRUSH dot_brush = CreateSolidBrush(tone_color(A.state_tone));
@@ -1124,6 +1173,188 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   flat_frame(dc, d->rcItem, border);
   draw_str(dc, label, d->rcItem, A.f_button, fg,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* ---------- clear confirmation ---------- */
+static void confirm_layout(HWND hwnd) {
+  RECT rc;
+  GetClientRect(hwnd, &rc);
+  int pad = S(18);
+  int btn_h = S(28);
+  int gap = S(10);
+  HDC dc = GetDC(hwnd);
+  int clear_w = text_w(dc, A.f_button, L"Clear") + S(30);
+  int cancel_w = text_w(dc, A.f_button, L"Cancel") + S(30);
+  ReleaseDC(hwnd, dc);
+  if (clear_w < S(74)) clear_w = S(74);
+  if (cancel_w < S(82)) cancel_w = S(82);
+  int by = rc.bottom - pad - btn_h;
+  confirm_rc_clear.left = rc.right - pad - clear_w;
+  confirm_rc_clear.top = by;
+  confirm_rc_clear.right = rc.right - pad;
+  confirm_rc_clear.bottom = by + btn_h;
+  confirm_rc_cancel.left = confirm_rc_clear.left - gap - cancel_w;
+  confirm_rc_cancel.top = by;
+  confirm_rc_cancel.right = confirm_rc_clear.left - gap;
+  confirm_rc_cancel.bottom = by + btn_h;
+}
+
+static void confirm_paint(HWND hwnd, HDC dc, RECT client) {
+  confirm_layout(hwnd);
+  fill_rect(dc, client, A.b_panel);
+  flat_frame(dc, client, CLR_BORDER);
+  int pad = S(18);
+  HICON icon = LoadIconW(NULL, IDI_WARNING);
+  if (icon) DrawIconEx(dc, pad, pad + S(1), icon, S(20), S(20), 0, NULL, DI_NORMAL);
+  RECT title = { pad + S(30), pad - S(4), client.right - pad, pad + S(22) };
+  draw_str(dc, L"Clear text", title, A.f_title, CLR_TEXT,
+      DT_LEFT | DT_TOP | DT_SINGLELINE);
+  RECT body = { pad, pad + S(44), client.right - pad, confirm_rc_cancel.top - S(22) };
+  draw_str(dc, L"Clear all text? This cannot be undone.", body, A.f_body, CLR_MUTED,
+      DT_LEFT | DT_TOP | DT_WORDBREAK);
+  hline(dc, pad, confirm_rc_cancel.top - S(12),
+        client.right - pad * 2, CLR_BORDER);
+
+  BOOL cancel_hot = confirm_hover == 0;
+  BOOL cancel_focus = confirm_focus == 0;
+  fill_rect(dc, confirm_rc_cancel, A.b_panel2);
+  flat_frame(dc, confirm_rc_cancel,
+      cancel_focus ? CLR_ACCENT : (cancel_hot ? CLR_MUTED : CLR_BORDER));
+  draw_str(dc, L"Cancel", confirm_rc_cancel, A.f_button, CLR_TEXT,
+      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+  BOOL clear_hot = confirm_hover == 1;
+  BOOL clear_focus = confirm_focus == 1;
+  fill_rect(dc, confirm_rc_clear, clear_hot ? A.b_danger_bg : A.b_panel2);
+  flat_frame(dc, confirm_rc_clear,
+      clear_focus ? CLR_ACCENT : (clear_hot ? CLR_DANGER : CLR_BORDER));
+  draw_str(dc, L"Clear", confirm_rc_clear, A.f_button, CLR_DANGER,
+      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+static LRESULT CALLBACK confirm_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_CREATE:
+      confirm_layout(hwnd);
+      return 0;
+    case WM_SIZE:
+      confirm_layout(hwnd);
+      InvalidateRect(hwnd, NULL, FALSE);
+      return 0;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      confirm_paint(hwnd, dc, rc);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_MOUSEMOVE: {
+      POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+      int hover = -1;
+      if (PtInRect(&confirm_rc_cancel, pt)) hover = 0;
+      else if (PtInRect(&confirm_rc_clear, pt)) hover = 1;
+      if (hover != confirm_hover) {
+        confirm_hover = hover;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      TRACKMOUSEEVENT tme;
+      ZeroMemory(&tme, sizeof(tme));
+      tme.cbSize = sizeof(tme);
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd;
+      TrackMouseEvent(&tme);
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      if (confirm_hover != -1) {
+        confirm_hover = -1;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    case WM_SETCURSOR:
+      if (LOWORD(lp) == HTCLIENT) {
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        SetCursor(LoadCursorW(NULL,
+            (PtInRect(&confirm_rc_cancel, pt) || PtInRect(&confirm_rc_clear, pt))
+                ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+      }
+      break;
+    case WM_LBUTTONUP: {
+      POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+      if (PtInRect(&confirm_rc_cancel, pt)) {
+        confirm_result = FALSE;
+        DestroyWindow(hwnd);
+      } else if (PtInRect(&confirm_rc_clear, pt)) {
+        confirm_result = TRUE;
+        DestroyWindow(hwnd);
+      }
+      return 0;
+    }
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE) {
+        confirm_result = FALSE;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      if (wp == VK_TAB || wp == VK_LEFT || wp == VK_RIGHT) {
+        confirm_focus = confirm_focus ? 0 : 1;
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+      }
+      if (wp == VK_RETURN || wp == VK_SPACE) {
+        confirm_result = confirm_focus == 1;
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    case WM_CHAR:
+      return 0;
+    case WM_CLOSE:
+      confirm_result = FALSE;
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static BOOL confirm_clear(HWND owner) {
+  confirm_result = FALSE;
+  confirm_active = TRUE;
+  confirm_hover = -1;
+  confirm_focus = 0;
+  RECT or;
+  GetWindowRect(owner, &or);
+  int w = S(390), h = S(178);
+  int x = or.left + ((or.right - or.left) - w) / 2;
+  int y = or.top + ((or.bottom - or.top) - h) / 2;
+  HWND dlg = CreateWindowExW(0,
+      CONFIRM_CLASS, L"", WS_POPUP, x, y, w, h, owner, NULL,
+      GetModuleHandleW(NULL), NULL);
+  if (!dlg) return FALSE;
+  EnableWindow(owner, FALSE);
+  ShowWindow(dlg, SW_SHOW);
+  SetForegroundWindow(dlg);
+  SetFocus(dlg);
+
+  MSG msg;
+  while (IsWindow(dlg) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  if (IsWindow(dlg)) DestroyWindow(dlg);
+  confirm_active = FALSE;
+  EnableWindow(owner, TRUE);
+  SetForegroundWindow(owner);
+  return confirm_result;
 }
 
 /* ---------- settings ---------- */
@@ -1388,7 +1619,8 @@ static int read_int(HWND h, int fallback, int lo, int hi) {
 }
 
 static BOOL is_our_window(HWND h) {
-  return h && GetAncestor(h, GA_ROOT) == A.hwnd;
+  return h && (GetAncestor(h, GA_ROOT) == A.hwnd ||
+               GetAncestor(h, GA_ROOTOWNER) == A.hwnd);
 }
 
 static void stop_typing(void) {
@@ -1440,6 +1672,8 @@ static void start_typing(void) {
   A.run_start = GetTickCount64();
   A.thread = CreateThread(NULL, 0, typing_thread, run, 0, NULL);
 
+  InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+
   A.progress_pos = 0;
   A.progress_marquee = run->infinite;
   InvalidateRect(A.progress, NULL, FALSE);
@@ -1455,6 +1689,7 @@ static void finish_run(int passes, int status) {
   A.progress_marquee = FALSE;
   A.progress_pos = (A.finite && status == 0) ? 100 : A.progress_pos;
   InvalidateRect(A.progress, NULL, FALSE);
+  InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
 
   if (status == 1) {
     wchar_t c[32], msg[128];
@@ -2003,8 +2238,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             set_status(L"Editor is already empty.", TONE_MUTED);
             break;
           }
-          if (MessageBoxW(hwnd, L"Clear all text? This cannot be undone.",
-              L"Clear text", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+          if (confirm_clear(hwnd)) {
             SetWindowTextW(A.text, L"");
             set_status(L"Cleared.", TONE_MUTED);
           } else {
@@ -2059,6 +2293,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (!A.running && !A.capture && !focus_to_unit) SetFocus(A.text);
       break;
     case WM_HOTKEY:
+      if (confirm_active) break;
       if (wParam == 1) start_typing();
       else if (wParam == 2) stop_typing();
       break;
@@ -2114,10 +2349,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (A.stop) CloseHandle(A.stop);
       if (A.update_thread) CloseHandle(A.update_thread);
       if (A.update_stop) CloseHandle(A.update_stop);
+      if (A.tooltip && IsWindow(A.tooltip)) DestroyWindow(A.tooltip);
       free(A.update_path);
       HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_edit, A.b_accent,
-                           A.b_accent_press, A.b_danger_bg, A.b_chip };
-      for (int i = 0; i < 8; i++) DeleteObject(brushes[i]);
+                           A.b_accent_soft, A.b_accent_press, A.b_danger_bg, A.b_chip };
+      for (int i = 0; i < 9; i++) DeleteObject(brushes[i]);
       HFONT fonts[] = { A.f_title, A.f_sub, A.f_body, A.f_chip, A.f_button, A.f_mono };
       for (int i = 0; i < 6; i++) DeleteObject(fonts[i]);
       PostQuitMessage(0);
@@ -2161,6 +2397,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   popup.hCursor = LoadCursorW(NULL, IDC_ARROW);
   popup.lpszClassName = L"BlurtUnitPopup";
   RegisterClassExW(&popup);
+
+  WNDCLASSEXW confirm;
+  ZeroMemory(&confirm, sizeof(confirm));
+  confirm.cbSize = sizeof(confirm);
+  confirm.style = CS_DROPSHADOW;
+  confirm.lpfnWndProc = confirm_proc;
+  confirm.hInstance = inst;
+  confirm.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  confirm.lpszClassName = CONFIRM_CLASS;
+  RegisterClassExW(&confirm);
 
   WNDCLASSEXW wc;
   ZeroMemory(&wc, sizeof(wc));
