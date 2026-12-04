@@ -1,16 +1,20 @@
 # Blurt
 
-Blurt types the text in its box into whatever window you had focused. Put your text in, focus the other window, press F8. Press F9 to stop.
+Blurt types the text in its Message Pool into whatever window you had focused. Put your text in, focus the other window, press F8. Press F9 to stop.
 
 Download `Blurt.exe` from Releases and run it. No installer.
 
-There are no start or stop buttons. F8 starts and F9 stops. Click the hotkey buttons in Blurt to change either one; Esc cancels while choosing a key. Blurt won't type into itself — focus another window first.
+There are no start or stop buttons. F8 starts, F9 stops, F10 pauses and F11 resumes. Click the hotkey buttons in Blurt to change any of them; Esc cancels while choosing a key. Pause only works during a run, Resume only works while paused, and Stop ends the run completely. Blurt won't type into itself — focus another window first.
+
+The badge beside the Blurt title shows the current state: Idle, Running, Paused or Listening. The bar along the bottom reports app events such as run progress, settings changes and pool switches.
+
+The Message Pool button above the text shows the active pool. Open it to switch pools, create a new one with `+ New Pool`, or rename and delete existing pools. Pools are unlimited and keep separate text.
 
 Lines are numbered on the left so you can see what goes first. Paste, Copy and Clear do what they say; Clear asks first. Export and Import save or load a `.txt` file.
 
 Loops is how many times the text repeats. Tick Infinite for no limit; the loop field shows `∞` and is disabled. Delay sets the wait between passes, with Seconds, Minutes, Hours, Days, Months or Years as the unit. `0` means no delay. Every pass ends on a new line.
 
-Settings and your last text stay in `%APPDATA%\Blurt`.
+Settings and your pools stay in `%APPDATA%\Blurt`. The window is DPI aware and scales cleanly at 1080p, 1440p, 4K and any Windows display scaling.
 
 Every 60 seconds Blurt checks GitHub for a newer release. It only installs an update when no run is in progress.
 
