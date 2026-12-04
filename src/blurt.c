@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.3.14"
+#define APP_VERSION    L"v1.3.15"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define WM_APP_PROGRESS (WM_APP + 1)
@@ -750,10 +750,11 @@ static void create_controls(HWND hwnd) {
 
 static void refresh_hotkey_labels(void) {
   if (!A.btn_hot_start || !A.btn_hot_stop) return;
+  const wchar_t *waiting = A.compact ? L"Press key" : L"Press a key...";
   SetWindowTextW(A.btn_hot_start,
-      A.capture == ID_HOT_START ? L"Press a key..." : A.hot_start_label);
+      A.capture == ID_HOT_START ? waiting : A.hot_start_label);
   SetWindowTextW(A.btn_hot_stop,
-      A.capture == ID_HOT_STOP ? L"Press a key..." : A.hot_stop_label);
+      A.capture == ID_HOT_STOP ? waiting : A.hot_stop_label);
 }
 
 /* ---------- layout ---------- */
@@ -973,7 +974,8 @@ static void paint(HDC dc, RECT client) {
       A.hot_stop_ok ? A.hot_stop_label : L"Stop key");
   draw_str(dc, run_hint, A.rc_msg_hint, A.f_sub, CLR_FAINT,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-  const wchar_t *hot_hint = A.capture ? L"Press a key. Esc cancels."
+  const wchar_t *hot_hint = A.capture
+      ? (A.compact ? L"Esc cancels" : L"Press a key. Esc cancels.")
       : (A.compact ? L"Click to change" : L"Click either hotkey to change");
   draw_str(dc, hot_hint, A.rc_hot_hint, A.f_sub,
       A.capture ? CLR_ACCENT
