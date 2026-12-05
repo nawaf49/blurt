@@ -18,11 +18,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "nawaf49"
             VALUE "FileDescription", "Blurt"
-            VALUE "FileVersion", "1.4.2"
+            VALUE "FileVersion", "1.4.3"
             VALUE "InternalName", "Blurt"
             VALUE "OriginalFilename", "Blurt.exe"
             VALUE "ProductName", "Blurt"
-            VALUE "ProductVersion", "1.4.2"
+            VALUE "ProductVersion", "1.4.3"
         END
     END
     BLOCK "VarFileInfo"

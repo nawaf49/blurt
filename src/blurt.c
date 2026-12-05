@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.4.2"
+#define APP_VERSION    L"v1.4.3"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -58,12 +58,15 @@ static const COLORREF CLR_ACCENT_PRESS = RGB(76, 116, 198);
 static const COLORREF CLR_BAR_BG  = RGB(14, 16, 20);
 static const COLORREF CLR_DARK    = RGB(18, 20, 24);
 static const COLORREF CLR_DANGER  = RGB(235, 106, 116);
-static const COLORREF CLR_DANGER_BG = RGB(45, 29, 33);
+static const COLORREF CLR_DANGER_BG = RGB(55, 30, 35);
 static const COLORREF CLR_OK      = RGB(83, 197, 145);
-static const COLORREF CLR_OK_SOFT = RGB(30, 66, 51);
+static const COLORREF CLR_OK_SOFT = RGB(33, 80, 60);
 static const COLORREF CLR_WARN    = RGB(222, 177, 96);
-static const COLORREF CLR_WARN_SOFT = RGB(74, 58, 30);
-static const COLORREF CLR_BUSY_SOFT = RGB(36, 62, 104);
+static const COLORREF CLR_WARN_SOFT = RGB(86, 65, 29);
+static const COLORREF CLR_BUSY_SOFT = RGB(34, 70, 118);
+static const COLORREF CLR_BANNER  = RGB(45, 52, 63);
+static const COLORREF CLR_BANNER_EDGE = RGB(103, 115, 133);
+static const COLORREF CLR_BANNER_TOP = RGB(63, 72, 87);
 
 static const wchar_t *UNIT_NAMES[6] = {
   L"Seconds", L"Minutes", L"Hours", L"Days", L"Months", L"Years"
@@ -79,14 +82,16 @@ typedef struct {
   HWND unit, unit_popup, progress, tooltip;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
   HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_soft,
-      b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft, b_busy_soft;
+      b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft, b_busy_soft,
+      b_banner;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
   RECT rc_progress, rc_status, rc_header, rc_version;
-  int dpi, base_dpi, typed, chars, lines;
+  int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
+  wchar_t pool_tip[192];
   int status_tone, state_tone;
   UINT hot_start_vk, hot_start_mods, hot_stop_vk, hot_stop_mods;
   UINT hot_pause_vk, hot_pause_mods, hot_resume_vk, hot_resume_mods;
@@ -146,6 +151,7 @@ static BOOL request_update_check(void);
 static void pool_touch(void);
 static void pools_save(void);
 static void refresh_pool_label(void);
+static void refresh_pool_tooltip(void);
 static void close_pool_popup(void);
 
 static int S(int v) { return MulDiv(v, A.dpi, 96); }
@@ -393,6 +399,10 @@ typedef struct {
 } Run;
 
 static BOOL wait_resume_or_stop(Run *r) {
+  /* Stop must always win, even while a run is actively typing. Checking the
+     resume event first would make F9 look dead because a running run keeps
+     resume signaled. */
+  if (r->stop && WaitForSingleObject(r->stop, 0) == WAIT_OBJECT_0) return FALSE;
   if (!r->resume || WaitForSingleObject(r->resume, 0) == WAIT_OBJECT_0) return TRUE;
   HANDLE h[2];
   h[0] = r->stop;
@@ -508,7 +518,17 @@ static DWORD WINAPI typing_thread(LPVOID param) {
       }
       percent = total > 0 ? (int)((long long)typed * 100 / total) : 0;
       post_progress(percent, typed, &last);
-      if (r->delay > 0 && !wait_run_delay(r, r->delay)) break;
+      if (!r->infinite && passes >= r->loops) break;
+      /* A zero delay means "as fast as possible", but repeating passes with
+         no gap at all can saturate the input queue and freeze the desktop.
+         Scale a safety floor with the pass length (about 500 chars/sec) so
+         long text cannot flood either; a single pass still runs full speed. */
+      ULONGLONG gap = r->delay;
+      if (gap == 0) {
+        gap = (ULONGLONG)r->len * 2;
+        if (gap < 10) gap = 10;
+      }
+      if (!wait_run_delay(r, gap)) break;
     }
   }
 
@@ -618,31 +638,41 @@ static void sync_editor_scrollbar(BOOL force) {
 static void update_count(void) {
   int len = GetWindowTextLengthW(A.text);
   A.chars = len;
+  A.words = 0;
   A.lines = 0;
   if (len > 0) {
     wchar_t *buf = malloc(((size_t)len + 1) * sizeof(wchar_t));
     if (buf) {
-      int lines = 0;
-      BOOL line_has_text = FALSE;
+      int lines = 0, words = 0;
+      BOOL line_has_text = FALSE, in_word = FALSE;
       GetWindowTextW(A.text, buf, len + 1);
       for (int i = 0; i < len; i++) {
         wchar_t ch = buf[i];
         if (ch == L'\r' || ch == L'\n') {
           if (line_has_text) lines++;
           line_has_text = FALSE;
+          in_word = FALSE;
           if (ch == L'\r' && i + 1 < len && buf[i + 1] == L'\n') i++;
-        } else if (!iswspace(ch)) {
+        } else if (iswspace(ch)) {
+          in_word = FALSE;
+        } else {
           line_has_text = TRUE;
+          if (!in_word) {
+            words++;
+            in_word = TRUE;
+          }
         }
       }
       if (line_has_text) lines++;
       A.lines = lines;
+      A.words = words;
       free(buf);
     }
   }
   sync_editor_scrollbar(FALSE);
   InvalidateRect(A.gutter, NULL, TRUE);
   InvalidateRect(A.btn_pool, NULL, FALSE);
+  refresh_pool_tooltip();
   pool_touch();
 }
 
@@ -665,6 +695,7 @@ static void init_brushes(void) {
   A.b_ok_soft = CreateSolidBrush(CLR_OK_SOFT);
   A.b_warn_soft = CreateSolidBrush(CLR_WARN_SOFT);
   A.b_busy_soft = CreateSolidBrush(CLR_BUSY_SOFT);
+  A.b_banner = CreateSolidBrush(CLR_BANNER);
 }
 
 static void init_fonts(void) {
@@ -778,7 +809,9 @@ static void create_tooltips(void) {
   tooltip_add(A.btn_paste, L"Replace the Message Pool with clipboard text");
   tooltip_add(A.btn_copy, L"Copy all Message Pool text to the clipboard");
   tooltip_add(A.btn_clear, L"Delete all Message Pool text (asks first)");
-  tooltip_add(A.btn_pool, L"Switch, create, rename or delete message pools");
+  StringCchCopyW(A.pool_tip, 192,
+      L"Switch, create, rename or delete message pools");
+  tooltip_add(A.btn_pool, A.pool_tip);
   tooltip_add(A.btn_hot_pause, L"Pause an active run");
   tooltip_add(A.btn_hot_resume, L"Resume a paused run");
   tooltip_add(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
@@ -1122,8 +1155,11 @@ static void paint(HDC dc, RECT client) {
       DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   COLORREF banner_edge = A.status_tone == TONE_MUTED
-      ? CLR_BORDER : tone_color(A.status_tone);
-  fill_rect(dc, A.rc_status, A.b_panel2);
+      ? CLR_BANNER_EDGE : tone_color(A.status_tone);
+  fill_rect(dc, A.rc_status, A.b_banner);
+  /* Subtle bevel so the banner reads as its own raised strip. */
+  hline(dc, A.rc_status.left + S(7), A.rc_status.top + 1,
+        A.rc_status.right - A.rc_status.left - S(9), CLR_BANNER_TOP);
   flat_frame(dc, A.rc_status, banner_edge);
   RECT strip = { A.rc_status.left + 1, A.rc_status.top + 1,
                  A.rc_status.left + S(6), A.rc_status.bottom - 1 };
@@ -1271,8 +1307,10 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     GetWindowTextW(d->hwndItem, label, 96);
     RECT tr = { d->rcItem.left + S(9), d->rcItem.top,
                 d->rcItem.right - S(18), d->rcItem.bottom };
-    wchar_t stats[64];
-    StringCchPrintfW(stats, 64, L"%d chars \x00B7 %d lines", A.chars, A.lines);
+    wchar_t stats[80];
+    StringCchPrintfW(stats, 80,
+        L"%d chars \x00B7 %d words \x00B7 %d lines",
+        A.chars, A.words, A.lines);
     int stats_w = text_w(dc, A.f_sub, stats);
     int stats_right = d->rcItem.right - S(24);
     int stats_left = stats_right - stats_w;
@@ -1770,7 +1808,28 @@ static void refresh_pool_label(void) {
   else
     StringCchCopyW(label, 96, L"Message Pool");
   SetWindowTextW(A.btn_pool, label);
+  refresh_pool_tooltip();
   InvalidateRect(A.btn_pool, NULL, TRUE);
+}
+
+static void refresh_pool_tooltip(void) {
+  if (!A.tooltip || !A.btn_pool) return;
+  Pool *p = pool_current();
+  const wchar_t *name = (p && p->name && p->name[0]) ? p->name : L"Message Pool";
+  StringCchPrintfW(A.pool_tip, 192,
+      L"%s\n%d chars \x00B7 %d words \x00B7 %d lines\n"
+      L"Switch, create, rename or delete message pools",
+      name, A.chars, A.words, A.lines);
+  TOOLINFOW ti;
+  ZeroMemory(&ti, sizeof(ti));
+  ti.cbSize = sizeof(ti);
+  ti.uFlags = TTF_IDISHWND;
+  ti.hwnd = A.hwnd;
+  ti.uId = (UINT_PTR)A.btn_pool;
+  ti.lpszText = A.pool_tip;
+  if (SendMessageW(A.tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti)) return;
+  ti.cbSize = (UINT)(FIELD_OFFSET(TOOLINFOW, lParam) + sizeof(LPARAM));
+  SendMessageW(A.tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
 }
 
 static void pool_switch(int idx, BOOL announce) {
@@ -3701,8 +3760,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       g_pools = NULL;
       HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_edit, A.b_accent,
                            A.b_accent_soft, A.b_accent_press, A.b_danger_bg,
-                           A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft };
-      for (int i = 0; i < 12; i++) DeleteObject(brushes[i]);
+                           A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft,
+                           A.b_banner };
+      for (int i = 0; i < 13; i++) DeleteObject(brushes[i]);
       HFONT fonts[] = { A.f_title, A.f_sub, A.f_body, A.f_chip, A.f_button, A.f_mono };
       for (int i = 0; i < 6; i++) DeleteObject(fonts[i]);
       PostQuitMessage(0);

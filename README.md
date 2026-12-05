@@ -8,11 +8,11 @@ There are no start or stop buttons. F8 starts, F9 stops, F10 pauses and F11 resu
 
 The badge beside the Blurt title shows the current state: Idle, Running, Paused or Listening. It tints green while running, amber while paused, and blue while listening. The banner along the bottom reports app events such as run progress, settings changes and pool switches.
 
-The Message Pool button above the text shows the active pool and a live character and line count. Open it to switch pools, create a new one with `+ New Pool`, or rename and delete existing pools. Pools are unlimited and keep separate text.
+The Message Pool button above the text shows the active pool and a live character, word and line count. Hover it for the full count of the active pool. Open it to switch pools, create a new one with `+ New Pool`, or rename and delete existing pools. Pools are unlimited and keep separate text.
 
 Lines are numbered on the left so you can see what goes first. Paste, Copy and Clear do what they say; Clear asks first. Export and Import save or load a `.txt` file.
 
-Loops is how many times the text repeats. Tick Infinite for no limit; the loop field shows `∞` and is disabled. Delay sets the wait between passes, with Seconds, Minutes, Hours, Days, Months or Years as the unit. `0` means no delay. Every pass ends on a new line.
+Loops is how many times the text repeats. Tick Infinite for no limit; the loop field shows `∞` and is disabled. Delay sets the wait between passes, with Seconds, Minutes, Hours, Days, Months or Years as the unit. `0` means no delay: the first pass goes at full speed, and a short safety gap is added between repeated passes so an endless run cannot flood the input queue. Every pass ends on a new line. F9 always stops immediately, even during a `0` delay run.
 
 Settings and your pools stay in `%APPDATA%\Blurt`. The window is DPI aware and scales cleanly at 1080p, 1440p, 4K and any Windows display scaling.
 
