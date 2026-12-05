@@ -16,7 +16,7 @@ Loops is how many times the text repeats. Tick Infinite for no limit; the loop f
 
 Settings and your pools stay in `%APPDATA%\Blurt`. The window is DPI aware and scales cleanly at 1080p, 1440p, 4K and any Windows display scaling.
 
-Every 60 seconds Blurt checks GitHub for a newer release. It only installs an update when no run is in progress.
+Blurt checks for a newer release as soon as it starts, and keeps checking quietly in the background. Click the version label in the top-right corner to check again right away. It only installs an update when no run is in progress.
 
 Windows 10 or 11. If the target app is running as admin, run Blurt as admin too. Some games and secure password fields ignore simulated keystrokes.
 

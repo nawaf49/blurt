@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.4.1"
+#define APP_VERSION    L"v1.4.2"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -31,6 +31,7 @@
 #define WM_APP_DONE     (WM_APP + 2)
 #define WM_APP_ERROR    (WM_APP + 3)
 #define WM_APP_UPDATE   (WM_APP + 4)
+#define WM_APP_UP2DATE  (WM_APP + 5)
 #define WM_APP_POOL_OK  (WM_APP + 10)
 #define WM_APP_POOL_CANCEL (WM_APP + 11)
 
@@ -83,7 +84,7 @@ typedef struct {
   RECT rc_loops, rc_seconds, rc_unit;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
-  RECT rc_progress, rc_status, rc_header;
+  RECT rc_progress, rc_status, rc_header, rc_version;
   int dpi, base_dpi, typed, chars, lines;
   wchar_t status[256], state[48];
   int status_tone, state_tone;
@@ -98,9 +99,10 @@ typedef struct {
   HANDLE thread, stop, resume;
   ULONGLONG run_start;
   BOOL running, paused, finite, inf_opt;
-  HANDLE update_thread, update_stop;
+  HANDLE update_thread, update_stop, update_wake;
   wchar_t *update_path;
   volatile BOOL update_ready;
+  volatile BOOL update_manual;
 } App;
 
 typedef struct {
@@ -116,6 +118,7 @@ static BOOL unit_popup_ready;
 static BOOL focus_to_unit;
 static BOOL editor_scroll_shown = TRUE;
 static int cleanup_ticks;
+static ULONGLONG last_update_request;
 static BOOL confirm_result, confirm_active, modal_active;
 static int confirm_hover, confirm_focus;
 static RECT confirm_rc_cancel, confirm_rc_clear;
@@ -139,6 +142,7 @@ static int pool_name_exclude, pool_name_hover;
 static RECT pool_name_edit_rc, pool_name_ok_rc, pool_name_cancel_rc;
 
 static void maybe_apply_update(void);
+static BOOL request_update_check(void);
 static void pool_touch(void);
 static void pools_save(void);
 static void refresh_pool_label(void);
@@ -1031,7 +1035,8 @@ static void paint(HDC dc, RECT client) {
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
   RECT ver = A.rc_header;
-  ver.left = A.rc_header.right - ver_w - S(4);
+  ver.left = A.rc_header.right - ver_w - S(10);
+  A.rc_version = ver;
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
@@ -3078,26 +3083,58 @@ static char *http_get(const wchar_t *host, const wchar_t *path, DWORD *out_size)
   return buf;
 }
 
+static BOOL request_update_check(void) {
+  if (!A.update_wake) return FALSE;
+  ULONGLONG now = GetTickCount64();
+  if (last_update_request && now - last_update_request < 15000) return FALSE;
+  last_update_request = now;
+  A.update_manual = TRUE;
+  SetEvent(A.update_wake);
+  return TRUE;
+}
+
 static DWORD WINAPI update_thread(LPVOID param) {
   (void)param;
+  DWORD wait_ms = 0;          /* check immediately on launch */
+  DWORD retry_ms = 60000;
   for (;;) {
     DWORD exe_size = 0;
     char *exe;
     wchar_t *tag, path[MAX_PATH], temp[MAX_PATH], dest[MAX_PATH];
     HANDLE f;
-
-    if (WaitForSingleObject(A.update_stop, 60000) == WAIT_OBJECT_0) break;
+    HANDLE waits[2] = { A.update_stop, A.update_wake };
+    DWORD wait_count = A.update_wake ? 2 : 1;
+    DWORD hit = WaitForMultipleObjects(wait_count, waits, FALSE, wait_ms);
+    if (hit == WAIT_OBJECT_0) break;
+    /* WAIT_OBJECT_0 + 1 means the UI asked for an immediate check. */
+    BOOL manual = A.update_manual;
+    A.update_manual = FALSE;
 
     tag = latest_tag();
-    if (!tag) continue;
-    if (!version_newer(tag, APP_VERSION)) { free(tag); continue; }
+    if (!tag) {
+      /* Back off when GitHub is unreachable or throttling us. */
+      if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 1, 0);
+      wait_ms = retry_ms;
+      retry_ms = retry_ms < 300000 ? retry_ms * 2 : 300000;
+      continue;
+    }
+    retry_ms = 60000;
+    if (!version_newer(tag, APP_VERSION)) {
+      free(tag);
+      if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 0, 0);
+      wait_ms = 60000;    /* light no-cache redirect check once a minute */
+      continue;
+    }
     StringCchPrintfW(path, MAX_PATH,
         L"/nawaf49/blurt/releases/download/%s/Blurt.exe", tag);
     free(tag);
 
     exe = http_get(L"github.com", path, &exe_size);
     if (!exe || exe_size < 10000 || exe[0] != 'M' || exe[1] != 'Z') {
-      free(exe); continue;
+      free(exe);
+      if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 1, 0);
+      wait_ms = 60000;
+      continue;
     }
     GetTempPathW(MAX_PATH, temp);
     StringCchPrintfW(dest, MAX_PATH, L"%sBlurt-update.exe", temp);
@@ -3112,10 +3149,18 @@ static DWORD WINAPI update_thread(LPVOID param) {
         A.update_ready = TRUE;
         PostMessageW(A.hwnd, WM_APP_UPDATE, 0, 0);
         free(exe);
-        break;
+        /* Keep the download until the UI applies it, then retry later
+           if it could not be installed. */
+        while (A.update_ready) {
+          if (WaitForSingleObject(A.update_stop, 1000) == WAIT_OBJECT_0) return 0;
+        }
+        wait_ms = 300000;
+        continue;
       }
     }
     free(exe);
+    if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 1, 0);
+    wait_ms = 60000;
   }
   return 0;
 }
@@ -3355,6 +3400,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
       SetTimer(hwnd, 1, 1000, NULL);
       A.update_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+      A.update_wake = CreateEventW(NULL, FALSE, FALSE, NULL);
       A.update_thread = CreateThread(NULL, 0, update_thread, NULL, 0, NULL);
       SetFocus(A.text);
       break;
@@ -3556,6 +3602,22 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       commit_hotkey(A.capture, vk);
       return 0;
     }
+    case WM_SETCURSOR: {
+      POINT pt;
+      GetCursorPos(&pt);
+      ScreenToClient(hwnd, &pt);
+      if (PtInRect(&A.rc_version, pt)) {
+        SetCursor(LoadCursorW(NULL, IDC_HAND));
+        return TRUE;
+      }
+      break;
+    }
+    case WM_LBUTTONUP: {
+      POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      if (PtInRect(&A.rc_version, pt) && request_update_check())
+        set_status(L"Checking for updates...", TONE_BUSY);
+      break;
+    }
     case WM_SETFOCUS:
       if (!A.running && !A.capture && !focus_to_unit) SetFocus(A.text);
       break;
@@ -3587,6 +3649,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     case WM_APP_UPDATE:
       if (!A.running) maybe_apply_update();
+      break;
+    case WM_APP_UP2DATE:
+      set_status(wParam ? L"Could not check for updates." : L"Blurt is up to date.",
+          wParam ? TONE_WARN : TONE_MUTED);
       break;
     case WM_TIMER:
       if (wParam == 1) {
@@ -3624,6 +3690,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (A.resume) CloseHandle(A.resume);
       if (A.update_thread) CloseHandle(A.update_thread);
       if (A.update_stop) CloseHandle(A.update_stop);
+      if (A.update_wake) CloseHandle(A.update_wake);
       if (A.tooltip && IsWindow(A.tooltip)) DestroyWindow(A.tooltip);
       free(A.update_path);
       for (int i = 0; i < g_pool_count; i++) {
