@@ -22,7 +22,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.5.0"
+#define APP_VERSION    L"v1.5.1"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -690,28 +690,36 @@ static DWORD WINAPI typing_thread(LPVOID param) {
       typed += line_len;
       percent = total > 0 ? (int)((long long)typed * 100 / total) : 0;
       post_progress(percent, typed, &last_prog);
-      if (r->paste) {
-        /* Let the target read the clipboard before the next line replaces it. */
-        if (!wait_run_delay(r, 60)) { status = 1; break; }
+
+      /* The delay belongs between lines, not just between passes: send one
+         line, then wait before starting the next. The same wait covers the
+         gap from the last line of a pass to the first line of the next. */
+      BOOL last_of_run = !r->infinite && passes >= r->loops &&
+                         slot + 1 >= line_count;
+      ULONGLONG gap = 0;
+      if (!last_of_run) {
+        gap = r->delay;
+        if (r->jitter && gap > 0) {
+          ULONGLONG roll = ((ULONGLONG)rnd_next(&rng) << 32) | rnd_next(&rng);
+          gap = roll % (gap + 1);
+        }
+        /* A zero delay means "as fast as possible", but repeating passes with
+           no gap at all can saturate the input queue and freeze the desktop.
+           Scale a safety floor with the text length (about 500 chars/sec) so
+           long text cannot flood either; the line itself still runs full
+           speed. */
+        if (gap == 0 && slot + 1 >= line_count) {
+          gap = (ULONGLONG)r->len * 2;
+          if (gap < 10) gap = 10;
+        }
       }
+      /* Paste mode needs a moment for the target to read the clipboard before
+         the next line replaces it. */
+      if (r->paste && gap < 60) gap = 60;
+      if (gap > 0 && !wait_run_delay(r, gap)) { status = 1; break; }
     }
     if (status) break;
     if (!r->infinite && passes >= r->loops) break;
-
-    /* A zero delay means "as fast as possible", but repeating passes with
-       no gap at all can saturate the input queue and freeze the desktop.
-       Scale a safety floor with the text length (about 500 chars/sec) so
-       long text cannot flood either; a single pass still runs full speed. */
-    ULONGLONG gap = r->delay;
-    if (r->jitter && gap > 0) {
-      ULONGLONG roll = ((ULONGLONG)rnd_next(&rng) << 32) | rnd_next(&rng);
-      gap = roll % (gap + 1);
-    }
-    if (gap == 0) {
-      gap = (ULONGLONG)r->len * 2;
-      if (gap < 10) gap = 10;
-    }
-    if (!wait_run_delay(r, gap)) break;
   }
 
 cleanup:

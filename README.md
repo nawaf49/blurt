@@ -12,7 +12,7 @@ The Message Pool button above the text shows the active pool and a live characte
 
 Lines are numbered on the left so you can see what goes first, and the line being typed is highlighted while a run is running or paused. Paste, Copy and Clear do what they say; Clear asks first. Export and Import save or load a `.txt` file.
 
-Loops is how many times the text repeats. Tick Infinite for no limit; the loop field shows `∞` and is disabled. Delay sets the wait between passes, with Seconds, Minutes, Hours, Days, Months or Years as the unit. Tick Jitter to randomize each wait between 0 and the Delay. `0` means no delay: the first pass goes at full speed, and a short safety gap is added between repeated passes so an endless run cannot flood the input queue.
+Loops is how many times the text repeats. Tick Infinite for no limit; the loop field shows `∞` and is disabled. Delay sets the wait after each line before the next one is sent, including between passes, with Seconds, Minutes, Hours, Days, Months or Years as the unit. Tick Jitter to randomize each wait between 0 and the Delay. `0` means no delay: lines go at full speed, and a short safety gap is added between repeated passes so an endless run cannot flood the input queue.
 
 Order chooses Sequential, Random (lines picked at random, repeats allowed) or Shuffle (every line once per pass in a fresh order). Typing chooses simulated keystrokes or an instant clipboard Paste, and each line finishes with either Enter or Shift+Enter. Every pass ends on a new line. F9 always stops immediately, even during a `0` delay run.
 
