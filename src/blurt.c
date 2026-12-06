@@ -23,7 +23,7 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.5.2"
+#define APP_VERSION    L"v1.5.3"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -72,9 +72,8 @@ static const COLORREF CLR_OK_SOFT = RGB(33, 80, 60);
 static const COLORREF CLR_WARN    = RGB(222, 177, 96);
 static const COLORREF CLR_WARN_SOFT = RGB(86, 65, 29);
 static const COLORREF CLR_BUSY_SOFT = RGB(34, 70, 118);
-static const COLORREF CLR_BANNER  = RGB(45, 52, 63);
-static const COLORREF CLR_BANNER_EDGE = RGB(103, 115, 133);
-static const COLORREF CLR_BANNER_TOP = RGB(63, 72, 87);
+static const COLORREF CLR_BANNER  = RGB(32, 37, 45);
+static const COLORREF CLR_BANNER_EDGE = RGB(55, 64, 79);
 
 static const wchar_t *UNIT_NAMES[6] = {
   L"Seconds", L"Minutes", L"Hours", L"Days", L"Months", L"Years"
@@ -91,8 +90,8 @@ typedef struct {
   HWND unit, unit_popup, order_popup, progress;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
   HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_soft,
-      b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft, b_busy_soft,
-      b_banner;
+      b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft,
+      b_busy_soft;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
@@ -250,6 +249,28 @@ static HBRUSH tone_brush(int tone) {
   if (tone == TONE_ERROR) return A.b_danger_bg;
   if (tone == TONE_BUSY) return A.b_busy_soft;
   return A.b_panel;
+}
+
+/* Blend two colors: percent 0 gives a, 100 gives b. */
+static COLORREF mix_color(COLORREF a, COLORREF b, int percent) {
+  int r = (GetRValue(a) * (100 - percent) + GetRValue(b) * percent) / 100;
+  int g = (GetGValue(a) * (100 - percent) + GetGValue(b) * percent) / 100;
+  int bl = (GetBValue(a) * (100 - percent) + GetBValue(b) * percent) / 100;
+  return RGB(r, g, bl);
+}
+
+static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
+    COLORREF edge) {
+  HBRUSH b = CreateSolidBrush(fill);
+  HPEN p = CreatePen(PS_SOLID, 1, edge);
+  HGDIOBJ ob = SelectObject(dc, b);
+  HGDIOBJ op = SelectObject(dc, p);
+  /* RoundRect takes the corner ellipse diameter, so double the radius. */
+  RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+  SelectObject(dc, op);
+  SelectObject(dc, ob);
+  DeleteObject(p);
+  DeleteObject(b);
 }
 
 static COLORREF status_color(int tone) {
@@ -1069,7 +1090,6 @@ static void init_brushes(void) {
   A.b_ok_soft = CreateSolidBrush(CLR_OK_SOFT);
   A.b_warn_soft = CreateSolidBrush(CLR_WARN_SOFT);
   A.b_busy_soft = CreateSolidBrush(CLR_BUSY_SOFT);
-  A.b_banner = CreateSolidBrush(CLR_BANNER);
 }
 
 static void init_fonts(void) {
@@ -1402,7 +1422,7 @@ static void layout(void) {
   int outer = A.compact ? S(6) : S(8);
   int header_h = A.compact ? S(36) : S(48);
   int toolbar_h = A.compact ? S(26) : S(30);
-  int status_h = A.compact ? S(20) : S(24);
+  int status_h = A.compact ? S(24) : S(30);
   int prog_h = S(4);
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
@@ -1733,21 +1753,51 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  COLORREF banner_edge = A.status_tone == TONE_MUTED
-      ? CLR_BANNER_EDGE : tone_color(A.status_tone);
-  fill_rect(dc, A.rc_status, A.b_banner);
-  /* Subtle bevel so the banner reads as its own raised strip. */
-  hline(dc, A.rc_status.left + S(7), A.rc_status.top + 1,
-        A.rc_status.right - A.rc_status.left - S(9), CLR_BANNER_TOP);
-  flat_frame(dc, A.rc_status, banner_edge);
-  RECT strip = { A.rc_status.left + 1, A.rc_status.top + 1,
-                 A.rc_status.left + S(6), A.rc_status.bottom - 1 };
-  HBRUSH strip_brush = CreateSolidBrush(
-      A.status_tone == TONE_MUTED ? CLR_FAINT : tone_color(A.status_tone));
-  fill_rect(dc, strip, strip_brush);
-  DeleteObject(strip_brush);
-  RECT event_text = { A.rc_status.left + S(16), A.rc_status.top,
-                      A.rc_status.right - S(12), A.rc_status.bottom };
+  /* Activity banner: a rounded strip with a tone-tinted accent, a small
+     event marker and a fixed label so its purpose reads at a glance. */
+  COLORREF tone = tone_color(A.status_tone);
+  BOOL muted = A.status_tone == TONE_MUTED;
+  int radius = S(8);
+  COLORREF banner_fill = muted ? CLR_BANNER : mix_color(CLR_BANNER, tone, 12);
+  COLORREF banner_edge = muted ? CLR_BANNER_EDGE
+                               : mix_color(CLR_BANNER_EDGE, tone, 45);
+  round_panel(dc, A.rc_status, radius, banner_fill, banner_edge);
+
+  int pad_x = A.compact ? S(10) : S(14);
+  int pad_y = A.compact ? S(5) : S(7);
+  COLORREF accent = muted ? mix_color(CLR_MUTED, CLR_BANNER, 30)
+                          : mix_color(tone, CLR_BANNER, 15);
+  int stripe_w = S(3);
+  RECT stripe = { A.rc_status.left + pad_x, A.rc_status.top + pad_y,
+                  A.rc_status.left + pad_x + stripe_w,
+                  A.rc_status.bottom - pad_y };
+  round_panel(dc, stripe, stripe_w, accent, accent);
+
+  int cy = (A.rc_status.top + A.rc_status.bottom) / 2;
+  int dot = A.compact ? S(5) : S(6);
+  int x = stripe.right + S(10);
+  RECT dotr = { x, cy - dot / 2, x + dot, cy - dot / 2 + dot };
+  HBRUSH dot_brush = CreateSolidBrush(accent);
+  HGDIOBJ old_brush = SelectObject(dc, dot_brush);
+  HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+  Ellipse(dc, dotr.left, dotr.top, dotr.right, dotr.bottom);
+  SelectObject(dc, old_pen);
+  SelectObject(dc, old_brush);
+  DeleteObject(dot_brush);
+
+  x = dotr.right + S(8);
+  int label_w = text_w(dc, A.f_chip, L"ACTIVITY");
+  RECT label = { x, A.rc_status.top, x + label_w, A.rc_status.bottom };
+  draw_str(dc, L"ACTIVITY", label, A.f_chip, CLR_MUTED,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+  int div_x = label.right + S(10);
+  int div_h = A.compact ? S(12) : S(16);
+  vline(dc, div_x, cy - div_h / 2, div_h,
+      mix_color(CLR_BANNER_EDGE, CLR_TEXT, 20));
+
+  RECT event_text = { div_x + S(10), A.rc_status.top,
+                      A.rc_status.right - pad_x, A.rc_status.bottom };
   draw_str(dc, A.status[0] ? A.status : L"Ready.", event_text, A.f_body,
       status_color(A.status_tone),
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -4788,9 +4838,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       g_pools = NULL;
       HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_edit, A.b_accent,
                            A.b_accent_soft, A.b_accent_press, A.b_danger_bg,
-                           A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft,
-                           A.b_banner };
-      for (int i = 0; i < 13; i++) DeleteObject(brushes[i]);
+                           A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft };
+      for (int i = 0; i < 12; i++) DeleteObject(brushes[i]);
       HFONT fonts[] = { A.f_title, A.f_sub, A.f_body, A.f_chip, A.f_button, A.f_mono };
       for (int i = 0; i < 6; i++) DeleteObject(fonts[i]);
       PostQuitMessage(0);

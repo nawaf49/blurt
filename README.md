@@ -6,7 +6,7 @@ Download `Blurt.exe` from Releases and run it. No installer. Blurt puts its own 
 
 There are no start or stop buttons. F8 starts, F9 stops, F10 pauses and F11 resumes. Click the hotkey buttons in Blurt to change any of them; Esc cancels while choosing a key. Pause only works during a run, Resume only works while paused, and Stop ends the run completely. Blurt won't type into itself — focus another window first.
 
-The badge beside the Blurt title shows the current state: Idle, Running, Paused or Listening. It tints green while running, amber while paused, and blue while listening. While a run is running or paused it also shows loop and line progress, such as `Running · Loop 4/∞ · Line 2/2`. The banner along the bottom reports app events such as run progress, settings changes and pool switches.
+The badge beside the Blurt title shows the current state: Idle, Running, Paused or Listening. It tints green while running, amber while paused, and blue while listening. While a run is running or paused it also shows loop and line progress, such as `Running · Loop 4/∞ · Line 2/2`. The activity banner along the bottom reports app events such as run progress, settings changes and pool switches. Its accent stripe tints by event type: gray for settings, green for success, amber for warnings, red for errors and blue while busy.
 
 The Message Pool button above the text shows the active pool and a live character, word and line count. Hover it for the full count of the active pool. Open it to switch pools, create a new one with `+ New Pool`, or rename, duplicate and delete existing pools; delete asks first. Pools are unlimited and keep separate text.
 
