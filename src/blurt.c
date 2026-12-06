@@ -22,23 +22,27 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.4.3"
+#define APP_VERSION    L"v1.5.0"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
 #define POOL_NAME_CLASS  L"BlurtPoolName"
+#define CHOICE_POPUP_CLASS L"BlurtChoicePopup"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
 #define WM_APP_ERROR    (WM_APP + 3)
 #define WM_APP_UPDATE   (WM_APP + 4)
 #define WM_APP_UP2DATE  (WM_APP + 5)
+#define WM_APP_RUNINFO  (WM_APP + 6)
+#define WM_APP_PIN      (WM_APP + 7)
 #define WM_APP_POOL_OK  (WM_APP + 10)
 #define WM_APP_POOL_CANCEL (WM_APP + 11)
 
 enum {
   ID_TEXT = 100, ID_PASTE, ID_COPY, ID_CLEAR, ID_LOOPS, ID_SECONDS,
   ID_INF, ID_EXPORT, ID_IMPORT, ID_PROGRESS, ID_UNIT, ID_GUTTER,
-  ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME, ID_POOL
+  ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME, ID_POOL,
+  ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER
 };
 enum { TONE_MUTED, TONE_OK, TONE_WARN, TONE_ERROR, TONE_BUSY };
 
@@ -79,16 +83,17 @@ typedef struct {
   HWND hwnd, text, gutter, edit_loops, edit_seconds, chk_inf;
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import, btn_pool;
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
-  HWND unit, unit_popup, progress, tooltip;
+  HWND btn_order, btn_typing, chk_jitter, chk_shift;
+  HWND unit, unit_popup, order_popup, progress, tooltip;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
   HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_soft,
       b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft, b_busy_soft,
       b_banner;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
-  RECT rc_loops, rc_seconds, rc_unit;
+  RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
-  RECT rc_progress, rc_status, rc_header, rc_version;
+  RECT rc_progress, rc_status, rc_header, rc_version, rc_pin;
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
   wchar_t pool_tip[192];
@@ -101,6 +106,11 @@ typedef struct {
   int capture, unit_index, unit_hover;
   BOOL compact, progress_marquee, syncing_loops;
   int progress_pos;
+  int order_index, order_hover;
+  BOOL order_popup_ready;
+  BOOL paste_mode, jitter, shift_enter, pinned;
+  int run_pass, run_line_no, run_line_total, run_loops, active_line;
+  BOOL run_infinite;
   HANDLE thread, stop, resume;
   ULONGLONG run_start;
   BOOL running, paused, finite, inf_opt;
@@ -124,6 +134,9 @@ static BOOL focus_to_unit;
 static BOOL editor_scroll_shown = TRUE;
 static int cleanup_ticks;
 static ULONGLONG last_update_request;
+static BOOL choice_popup_ready;
+static int choice_kind, choice_hover;
+static void close_choice_popup(void);
 static BOOL confirm_result, confirm_active, modal_active;
 static int confirm_hover, confirm_focus;
 static RECT confirm_rc_cancel, confirm_rc_clear;
@@ -390,11 +403,14 @@ static wchar_t *window_text(HWND h) {
 }
 
 /* ---------- typing engine ---------- */
+enum { ORDER_SEQUENTIAL, ORDER_RANDOM, ORDER_SHUFFLE };
+
 typedef struct {
   wchar_t *text;
   int len, loops;
   ULONGLONG delay;
-  BOOL infinite;
+  BOOL infinite, jitter, paste, shift_enter;
+  int order;
   HANDLE stop, resume;
 } Run;
 
@@ -465,17 +481,109 @@ static void post_progress(int percent, int chars, ULONGLONG *last) {
   }
 }
 
+static void post_runinfo(int passes, int line_no, int src_line, ULONGLONG *last) {
+  (void)last;
+  if (src_line < 0) src_line = 0;
+  if (src_line > 0xFFFF) src_line = 0xFFFF;
+  if (line_no < 0) line_no = 0;
+  if (line_no > 0xFFFF) line_no = 0xFFFF;
+  PostMessageW(A.hwnd, WM_APP_RUNINFO, (WPARAM)passes,
+      (LPARAM)(((src_line & 0xFFFF) << 16) | (line_no & 0xFFFF)));
+}
+
+static unsigned rnd_next(unsigned *state) {
+  unsigned x = *state;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  *state = x;
+  return x;
+}
+
+static void shuffle_ints(int *a, int n, unsigned *state) {
+  for (int i = n - 1; i > 0; i--) {
+    int j = (int)(rnd_next(state) % (unsigned)(i + 1));
+    int t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+}
+
+static int newline_events(BOOL shift, INPUT *out) {
+  int n = 0;
+  if (shift) out[n++] = key_ev(VK_SHIFT, 0);
+  out[n++] = key_ev(VK_RETURN, 0);
+  out[n++] = key_ev(VK_RETURN, KEYEVENTF_KEYUP);
+  if (shift) out[n++] = key_ev(VK_SHIFT, KEYEVENTF_KEYUP);
+  return n;
+}
+
+static BOOL send_newline_keys(BOOL shift) {
+  INPUT in[4];
+  int n = newline_events(shift, in);
+  return SendInput((UINT)n, in, sizeof(INPUT)) == (UINT)n;
+}
+
+/* Put one line on the clipboard, then send Ctrl+V. The caller keeps the
+   returned copy so the clipboard can be restored when the run ends.
+   Returns 1 on success, 0 if the clipboard is unavailable, -1 if Windows
+   refused the paste keystroke. */
+static int clip_paste_line(const wchar_t *text, int len, wchar_t **last_set) {
+  wchar_t *tmp = malloc(((size_t)len + 1) * sizeof(wchar_t));
+  if (!tmp) return 0;
+  if (len > 0) memcpy(tmp, text, (size_t)len * sizeof(wchar_t));
+  tmp[len] = 0;
+  if (!clip_set(tmp)) { free(tmp); return 0; }
+  free(*last_set);
+  *last_set = tmp;
+  INPUT in[4];
+  in[0] = key_ev(VK_CONTROL, 0);
+  in[1] = key_ev('V', 0);
+  in[2] = key_ev('V', KEYEVENTF_KEYUP);
+  in[3] = key_ev(VK_CONTROL, KEYEVENTF_KEYUP);
+  return SendInput(4, in, sizeof(INPUT)) == 4 ? 1 : -1;
+}
+
+static void restore_clipboard(wchar_t *backup, wchar_t *last_set) {
+  if (!last_set) return;
+  wchar_t *cur = clip_get();
+  if (cur && wcscmp(cur, last_set) == 0) clip_set(backup ? backup : L"");
+  free(cur);
+}
+
 static void post_error(const wchar_t *text) {
   wchar_t *copy = _wcsdup(text);
   if (copy) PostMessageW(A.hwnd, WM_APP_ERROR, 0, (LPARAM)copy);
 }
 
+/* Send one line as simulated keystrokes, then its line break.
+   Returns 1 while continuing, 0 if stopped, -1 on an input error. */
+static int send_line_keys(Run *r, const wchar_t *s, int len) {
+  INPUT batch[520];
+  int n = 0;
+  for (int i = 0; i < len; i++) {
+    if ((i & 31) == 0 && !wait_resume_or_stop(r)) return 0;
+    if (n > 500) {
+      if (SendInput(n, batch, sizeof(INPUT)) != (UINT)n) return -1;
+      n = 0;
+    }
+    n += char_events(s[i], batch + n);
+  }
+  if (n > 0 && SendInput(n, batch, sizeof(INPUT)) != (UINT)n) return -1;
+  return send_newline_keys(r->shift_enter) ? 1 : -1;
+}
+
+typedef struct { int start, len, src; } MsgLine;
+
 static DWORD WINAPI typing_thread(LPVOID param) {
   Run *r = (Run *)param;
-  ULONGLONG last = 0;
+  ULONGLONG last_prog = 0, last_info = 0;
   int passes = 0, typed = 0, total = 0, status = 0, percent = 0;
+  MsgLine *lines = NULL;
+  int *order = NULL;
+  int line_count = 0, total_chars = 0;
+  wchar_t *clip_backup = NULL, *clip_last = NULL;
+  unsigned rng;
 
-  wchar_t *norm = malloc((r->len + 1) * sizeof(wchar_t));
+  wchar_t *norm = malloc(((size_t)r->len + 1) * sizeof(wchar_t));
   if (norm) {
     int k = 0;
     for (int i = 0; i < r->len; i++) {
@@ -488,50 +596,130 @@ static DWORD WINAPI typing_thread(LPVOID param) {
     r->len = k;
   }
 
-  if (!r->infinite) total = r->len * r->loops;
+  lines = malloc(((size_t)r->len + 1) * sizeof(MsgLine));
+  order = malloc(((size_t)r->len + 1) * sizeof(int));
+  if (!lines || !order) {
+    post_error(L"Not enough memory for this run.");
+    status = 2;
+    goto cleanup;
+  }
 
-  {
-    INPUT batch[2050];
-    while (!r->infinite ? passes < r->loops : TRUE) {
-      if (!wait_resume_or_stop(r)) break;
-      passes++;
-      int n = 0;
-      for (int i = 0; i < r->len; i++) {
-        if ((i & 7) == 0 && !wait_resume_or_stop(r)) { status = 1; break; }
-        if (n > 64) {
-          if (SendInput(n, batch, sizeof(INPUT)) != (UINT)n) {
-            post_error(L"Windows blocked the keystrokes. Run Blurt as administrator if the target is elevated.");
-            status = 2;
-            break;
-          }
-          n = 0;
-        }
-        n += char_events(r->text[i], batch + n);
-        typed++;
+  /* Split into non-blank message lines. Whitespace-only lines are skipped,
+     matching the dimmed gutter numbers. */
+  int ls = 0, src_line = 1;
+  for (int i = 0; i <= r->len; i++) {
+    if (i == r->len || r->text[i] == L'\n') {
+      int le = i;
+      while (le > ls && r->text[le - 1] == L'\r') le--;
+      BOOL blank = TRUE;
+      for (int j = ls; j < le; j++) {
+        if (!iswspace(r->text[j])) { blank = FALSE; break; }
       }
-      if (status) break;
-      n += char_events(L'\n', batch + n);
-      if (n > 0 && SendInput(n, batch, sizeof(INPUT)) != (UINT)n) {
-        post_error(L"Windows blocked the keystrokes. Run Blurt as administrator if the target is elevated.");
-        status = 2;
-        break;
+      if (!blank) {
+        lines[line_count].start = ls;
+        lines[line_count].len = le - ls;
+        lines[line_count].src = src_line;
+        total_chars += le - ls;
+        line_count++;
       }
-      percent = total > 0 ? (int)((long long)typed * 100 / total) : 0;
-      post_progress(percent, typed, &last);
-      if (!r->infinite && passes >= r->loops) break;
-      /* A zero delay means "as fast as possible", but repeating passes with
-         no gap at all can saturate the input queue and freeze the desktop.
-         Scale a safety floor with the pass length (about 500 chars/sec) so
-         long text cannot flood either; a single pass still runs full speed. */
-      ULONGLONG gap = r->delay;
-      if (gap == 0) {
-        gap = (ULONGLONG)r->len * 2;
-        if (gap < 10) gap = 10;
-      }
-      if (!wait_run_delay(r, gap)) break;
+      ls = i + 1;
+      src_line++;
     }
   }
 
+  if (!r->infinite) {
+    long long t = (long long)total_chars * r->loops;
+    total = t > 0x7FFFFFFF ? 0x7FFFFFFF : (int)t;
+  }
+
+  rng = (unsigned)GetTickCount64() ^ (unsigned)(size_t)r ^ 0x9E3779B9u;
+  if (!rng) rng = 0x9E3779B9u;
+  for (int i = 0; i < line_count; i++) order[i] = i;
+
+  if (r->paste) clip_backup = clip_get();
+
+  while (!r->infinite ? passes < r->loops : TRUE) {
+    if (!wait_resume_or_stop(r)) break;
+    passes++;
+    if (r->order == ORDER_SHUFFLE && line_count > 1)
+      shuffle_ints(order, line_count, &rng);
+
+    for (int slot = 0; slot < line_count; slot++) {
+      if (!wait_resume_or_stop(r)) { status = 1; break; }
+      int li;
+      if (r->order == ORDER_RANDOM)
+        li = (int)(rnd_next(&rng) % (unsigned)line_count);
+      else if (r->order == ORDER_SHUFFLE)
+        li = order[slot];
+      else
+        li = slot;
+
+      post_runinfo(passes, slot + 1, lines[li].src, &last_info);
+      const wchar_t *line = r->text + lines[li].start;
+      int line_len = lines[li].len;
+
+      if (r->paste) {
+        int pr = clip_paste_line(line, line_len, &clip_last);
+        if (pr == 0) {
+          post_error(L"Could not use the clipboard for paste mode.");
+          status = 2;
+          break;
+        }
+        if (pr < 0) {
+          post_error(L"Windows blocked the keystrokes. Run Blurt as administrator if the target is elevated.");
+          status = 2;
+          break;
+        }
+        /* Give the target a moment to consume the paste before its Enter. */
+        if (!wait_run_delay(r, 35)) { status = 1; break; }
+        if (!send_newline_keys(r->shift_enter)) {
+          post_error(L"Windows blocked the keystrokes. Run Blurt as administrator if the target is elevated.");
+          status = 2;
+          break;
+        }
+      } else {
+        int sr = send_line_keys(r, line, line_len);
+        if (sr == 0) { status = 1; break; }
+        if (sr < 0) {
+          post_error(L"Windows blocked the keystrokes. Run Blurt as administrator if the target is elevated.");
+          status = 2;
+          break;
+        }
+      }
+
+      typed += line_len;
+      percent = total > 0 ? (int)((long long)typed * 100 / total) : 0;
+      post_progress(percent, typed, &last_prog);
+      if (r->paste) {
+        /* Let the target read the clipboard before the next line replaces it. */
+        if (!wait_run_delay(r, 60)) { status = 1; break; }
+      }
+    }
+    if (status) break;
+    if (!r->infinite && passes >= r->loops) break;
+
+    /* A zero delay means "as fast as possible", but repeating passes with
+       no gap at all can saturate the input queue and freeze the desktop.
+       Scale a safety floor with the text length (about 500 chars/sec) so
+       long text cannot flood either; a single pass still runs full speed. */
+    ULONGLONG gap = r->delay;
+    if (r->jitter && gap > 0) {
+      ULONGLONG roll = ((ULONGLONG)rnd_next(&rng) << 32) | rnd_next(&rng);
+      gap = roll % (gap + 1);
+    }
+    if (gap == 0) {
+      gap = (ULONGLONG)r->len * 2;
+      if (gap < 10) gap = 10;
+    }
+    if (!wait_run_delay(r, gap)) break;
+  }
+
+cleanup:
+  if (r->paste && clip_last) restore_clipboard(clip_backup, clip_last);
+  free(clip_backup);
+  free(clip_last);
+  free(lines);
+  free(order);
   if (WaitForSingleObject(r->stop, 0) == WAIT_OBJECT_0 && status == 0) status = 1;
   PostMessageW(A.hwnd, WM_APP_PROGRESS, (WPARAM)percent, (LPARAM)typed);
   PostMessageW(A.hwnd, WM_APP_DONE, (WPARAM)passes, (LPARAM)status);
@@ -560,7 +748,46 @@ static void sync_state_badge(void) {
   else set_state(L"Idle", TONE_MUTED);
 }
 
-static BOOL is_checked(HWND h) { (void)h; return A.inf_opt; }
+static BOOL is_checked(HWND h) {
+  int id = h ? GetDlgCtrlID(h) : 0;
+  if (id == ID_INF) return A.inf_opt;
+  if (id == ID_JITTER) return A.jitter;
+  if (id == ID_SHIFT_ENTER) return A.shift_enter;
+  return FALSE;
+}
+
+static void refresh_run_options(void) {
+  static const wchar_t *order_short[3] = { L"Seq", L"Rnd", L"Shuf" };
+  static const wchar_t *order_long[3] = { L"Sequential", L"Random", L"Shuffle" };
+  if (A.btn_order) {
+    int i = A.order_index;
+    if (i < 0) i = 0;
+    if (i > 2) i = 2;
+    SetWindowTextW(A.btn_order, A.compact ? order_short[i] : order_long[i]);
+    InvalidateRect(A.btn_order, NULL, TRUE);
+  }
+  if (A.btn_typing) {
+    SetWindowTextW(A.btn_typing, A.paste_mode ? L"Paste" : (A.compact ? L"Keys" : L"Keystrokes"));
+    InvalidateRect(A.btn_typing, NULL, TRUE);
+  }
+  if (A.chk_jitter) InvalidateRect(A.chk_jitter, NULL, TRUE);
+  if (A.chk_shift) InvalidateRect(A.chk_shift, NULL, TRUE);
+}
+
+static void set_run_progress_status(const wchar_t *prefix, int tone) {
+  wchar_t msg[256], loop[64], line[64];
+  if (A.run_pass <= 0) {
+    set_status(prefix, tone);
+    return;
+  }
+  if (A.run_infinite) StringCchPrintfW(loop, 64, L"Loop %d/\x221E", A.run_pass);
+  else StringCchPrintfW(loop, 64, L"Loop %d/%d", A.run_pass, A.run_loops);
+  line[0] = 0;
+  if (A.run_line_total > 0 && A.run_line_no > 0)
+    StringCchPrintfW(line, 64, L" \x00B7 Line %d/%d", A.run_line_no, A.run_line_total);
+  StringCchPrintfW(msg, 256, L"%s \x00B7 %s%s", prefix, loop, line);
+  set_status(msg, tone);
+}
 
 static void set_infinite(BOOL on, BOOL update_text) {
   if (A.inf_opt != on) {
@@ -714,6 +941,10 @@ static void apply_fonts(void) {
   SendMessageW(A.edit_seconds, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.unit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.chk_inf, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.btn_order, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.btn_typing, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.chk_jitter, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_shift, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   HWND smalls[5] = { A.btn_paste, A.btn_copy, A.btn_clear, A.btn_export, A.btn_import };
   for (int i = 0; i < 5; i++) SendMessageW(smalls[i], WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.btn_hot_start, WM_SETFONT, (WPARAM)A.f_button, TRUE);
@@ -810,10 +1041,14 @@ static void create_tooltips(void) {
   tooltip_add(A.btn_copy, L"Copy all Message Pool text to the clipboard");
   tooltip_add(A.btn_clear, L"Delete all Message Pool text (asks first)");
   StringCchCopyW(A.pool_tip, 192,
-      L"Switch, create, rename or delete message pools");
+      L"Switch, create, rename, duplicate or delete message pools");
   tooltip_add(A.btn_pool, A.pool_tip);
   tooltip_add(A.btn_hot_pause, L"Pause an active run");
   tooltip_add(A.btn_hot_resume, L"Resume a paused run");
+  tooltip_add(A.btn_order, L"Send order: Sequential, Random, or Shuffle without repeats");
+  tooltip_add(A.btn_typing, L"Type simulated keystrokes, or paste each line from the clipboard");
+  tooltip_add(A.chk_jitter, L"Randomize each pass delay between 0 and the Delay value");
+  tooltip_add(A.chk_shift, L"Finish each line with Shift+Enter instead of Enter");
   tooltip_add(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
 }
 
@@ -844,6 +1079,15 @@ static void create_controls(HWND hwnd) {
 
   A.chk_inf = CreateWindowExW(0, L"BUTTON", L"Infinite", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_INF, inst, NULL);
+
+  A.btn_order = CreateWindowExW(0, L"BUTTON", L"Sequential", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_ORDER, inst, NULL);
+  A.btn_typing = CreateWindowExW(0, L"BUTTON", L"Keystrokes", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_TYPING, inst, NULL);
+  A.chk_jitter = CreateWindowExW(0, L"BUTTON", L"Jitter", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_JITTER, inst, NULL);
+  A.chk_shift = CreateWindowExW(0, L"BUTTON", L"\x21E7" L"Enter", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_SHIFT_ENTER, inst, NULL);
 
   A.btn_export = CreateWindowExW(0, L"BUTTON", L"Export", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_EXPORT, inst, NULL);
@@ -959,8 +1203,9 @@ static void layout(void) {
   int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
   int field_gap = A.compact ? S(12) : S(14);
+  int row_gap = A.compact ? S(6) : S(8);
   int group_h = group_label + label_h + field_gap +
-      field_h + hint_gap + hint_h + S(2);
+      field_h + row_gap + field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -1011,8 +1256,32 @@ static void layout(void) {
       A.rc_seconds.bottom - A.rc_seconds.top - 2, TRUE);
   MoveWindow(A.unit, A.rc_unit.left, A.rc_unit.top,
       A.rc_unit.right - A.rc_unit.left, A.rc_unit.bottom - A.rc_unit.top, TRUE);
-  MoveWindow(A.chk_inf, A.rc_loops.right + gap, fy,
+  set_rect(&A.rc_inf, A.rc_loops.right + gap, fy, A.rc_loops.right + gap + chk_w, fy + field_h);
+  MoveWindow(A.chk_inf, A.rc_inf.left, A.rc_inf.top,
       chk_w, field_h, TRUE);
+
+  int gap2 = S(6);
+  int order_w = A.compact ? S(54) : S(90);
+  int type_w = A.compact ? S(54) : S(80);
+  int jit_w = A.compact ? S(56) : S(60);
+  int shift_w = A.compact ? S(62) : S(68);
+  int ry = fy + field_h + row_gap;
+  set_rect(&A.rc_order, A.rc_msg.left, ry,
+      A.rc_msg.left + order_w, ry + field_h);
+  set_rect(&A.rc_typing, A.rc_order.right + gap2, ry,
+      A.rc_order.right + gap2 + type_w, ry + field_h);
+  set_rect(&A.rc_jitter, A.rc_typing.right + gap2, ry,
+      A.rc_typing.right + gap2 + jit_w, ry + field_h);
+  set_rect(&A.rc_shift, A.rc_jitter.right + gap2, ry,
+      A.rc_jitter.right + gap2 + shift_w, ry + field_h);
+  MoveWindow(A.btn_order, A.rc_order.left, A.rc_order.top,
+      A.rc_order.right - A.rc_order.left, A.rc_order.bottom - A.rc_order.top, TRUE);
+  MoveWindow(A.btn_typing, A.rc_typing.left, A.rc_typing.top,
+      A.rc_typing.right - A.rc_typing.left, A.rc_typing.bottom - A.rc_typing.top, TRUE);
+  MoveWindow(A.chk_jitter, A.rc_jitter.left, A.rc_jitter.top,
+      A.rc_jitter.right - A.rc_jitter.left, A.rc_jitter.bottom - A.rc_jitter.top, TRUE);
+  MoveWindow(A.chk_shift, A.rc_shift.left, A.rc_shift.top,
+      A.rc_shift.right - A.rc_shift.left, A.rc_shift.bottom - A.rc_shift.top, TRUE);
 
   int hy = A.rc_hot.top + group_label + label_h + field_gap;
   int hot_btn_w = (A.rc_hot.right - A.rc_hot.left - hot_gap * 3) / 4;
@@ -1037,10 +1306,11 @@ static void layout(void) {
       A.rc_hot_resume.right - A.rc_hot_resume.left,
       A.rc_hot_resume.bottom - A.rc_hot_resume.top, TRUE);
 
-  set_rect(&A.rc_msg_hint, A.rc_msg.left, A.rc_loops.bottom + hint_gap,
-      A.rc_msg.right, A.rc_loops.bottom + hint_gap + hint_h);
-  set_rect(&A.rc_hot_hint, A.rc_hot.left, A.rc_hot_start.bottom + hint_gap,
-      A.rc_hot.right, A.rc_hot_start.bottom + hint_gap + hint_h);
+  set_rect(&A.rc_msg_hint, A.rc_msg.left, ry + field_h + hint_gap,
+      A.rc_msg.right, ry + field_h + hint_gap + hint_h);
+  int hot_hint_y = A.rc_hot_start.bottom + field_h + row_gap + hint_gap;
+  set_rect(&A.rc_hot_hint, A.rc_hot.left, hot_hint_y,
+      A.rc_hot.right, hot_hint_y + hint_h);
 
   set_rect(&A.rc_progress, m, prog_y, W - m, prog_y + prog_h);
   MoveWindow(A.progress, A.rc_progress.left, A.rc_progress.top,
@@ -1050,10 +1320,38 @@ static void layout(void) {
 
   refresh_hotkey_labels();
   refresh_pool_label();
+  refresh_run_options();
   InvalidateRect(A.hwnd, NULL, FALSE);
 }
 
 /* ---------- painting ---------- */
+static void draw_pin(HDC dc, RECT r, BOOL on) {
+  int cx = (r.left + r.right) / 2;
+  int cy = (r.top + r.bottom) / 2;
+  COLORREF c = on ? CLR_ACCENT : CLR_FAINT;
+  COLORREF fill = on ? CLR_ACCENT : CLR_PANEL2;
+  RECT head = { cx - S(4), cy - S(7), cx + S(5), cy - S(2) };
+  HBRUSH hb = CreateSolidBrush(fill);
+  fill_rect(dc, head, hb);
+  flat_frame(dc, head, c);
+  POINT body[4] = {
+    { cx - S(3), cy - S(1) }, { cx + S(4), cy - S(1) },
+    { cx + S(1), cy + S(3) }, { cx, cy + S(3) }
+  };
+  HGDIOBJ ob = SelectObject(dc, hb);
+  HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+  Polygon(dc, body, 4);
+  SelectObject(dc, op);
+  SelectObject(dc, ob);
+  DeleteObject(hb);
+  HPEN pen = CreatePen(PS_SOLID, S(1), c);
+  HGDIOBJ old = SelectObject(dc, pen);
+  MoveToEx(dc, cx, cy + S(3), NULL);
+  LineTo(dc, cx, cy + S(7));
+  SelectObject(dc, old);
+  DeleteObject(pen);
+}
+
 static void paint(HDC dc, RECT client) {
   int gl = A.compact ? S(10) : S(16);
   int vo = A.compact ? S(2) : S(6);
@@ -1073,12 +1371,17 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
+  int pin_w = S(22);
+  set_rect(&A.rc_pin, ver.left - S(8) - pin_w, A.rc_header.top,
+      ver.left - S(8), A.rc_header.bottom);
+  draw_pin(dc, A.rc_pin, A.pinned);
+
   int title_w = text_w(dc, A.f_title, APP_NAME);
   int badge_h = A.compact ? S(18) : S(20);
   int badge_w = text_w(dc, A.f_chip, A.state) + S(27);
   int badge_x = A.rc_header.left + title_w + S(10);
   int badge_y = (A.rc_header.top + A.rc_header.bottom - badge_h) / 2;
-  int badge_limit = ver.left - S(12);
+  int badge_limit = A.rc_pin.left - S(12);
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
   if (badge_w < S(46)) badge_w = S(46);
   RECT badge = { badge_x, badge_y, badge_x + badge_w, badge_y + badge_h };
@@ -1209,9 +1512,16 @@ static void draw_line_numbers(HDC dc, RECT item) {
     if (y + S(18) <= item.top) continue;
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d.", first + i + 1);
+    BOOL active = A.running && A.active_line == first + i + 1;
+    if (active) {
+      RECT bg = { item.left, y, item.right, y + S(18) };
+      fill_rect(dc, bg, A.b_accent_soft);
+      RECT bar = { item.right - S(3), y, item.right, y + S(18) };
+      fill_rect(dc, bar, A.b_accent);
+    }
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono,
-        line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT,
+        active ? CLR_TEXT : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   SelectObject(dc, of);
@@ -1253,7 +1563,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     return;
   }
 
-  if (d->CtlID == ID_INF) {
+  if (d->CtlID == ID_INF || d->CtlID == ID_JITTER || d->CtlID == ID_SHIFT_ENTER) {
     fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
     int box = S(14);
     RECT b = { d->rcItem.left + S(1),
@@ -1276,7 +1586,31 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     GetWindowTextW(d->hwndItem, label, 64);
     RECT tr = { b.right + S(6), d->rcItem.top, d->rcItem.right, d->rcItem.bottom };
     draw_str(dc, label, tr, A.f_body, on ? CLR_TEXT : CLR_MUTED,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    return;
+  }
+
+  if (d->CtlID == ID_ORDER || d->CtlID == ID_TYPING) {
+    fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
+    BOOL open = A.order_popup &&
+        ((d->CtlID == ID_ORDER && choice_kind == 1) ||
+         (d->CtlID == ID_TYPING && choice_kind == 2));
+    flat_frame(dc, d->rcItem, open ? CLR_ACCENT : CLR_BORDER);
+    wchar_t label[64];
+    GetWindowTextW(d->hwndItem, label, 64);
+    RECT tr = { d->rcItem.left + S(8), d->rcItem.top,
+                d->rcItem.right - S(16), d->rcItem.bottom };
+    draw_str(dc, label, tr, A.f_body, CLR_TEXT,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    int cx = d->rcItem.right - S(9);
+    int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
+    HPEN pen = CreatePen(PS_SOLID, S(1), CLR_MUTED);
+    HGDIOBJ op = SelectObject(dc, pen);
+    MoveToEx(dc, cx - S(3), cy - S(1), NULL);
+    LineTo(dc, cx, cy + S(2));
+    LineTo(dc, cx + S(3), cy - S(1));
+    SelectObject(dc, op);
+    DeleteObject(pen);
     return;
   }
 
@@ -1818,7 +2152,7 @@ static void refresh_pool_tooltip(void) {
   const wchar_t *name = (p && p->name && p->name[0]) ? p->name : L"Message Pool";
   StringCchPrintfW(A.pool_tip, 192,
       L"%s\n%d chars \x00B7 %d words \x00B7 %d lines\n"
-      L"Switch, create, rename or delete message pools",
+      L"Switch, create, rename, duplicate or delete message pools",
       name, A.chars, A.words, A.lines);
   TOOLINFOW ti;
   ZeroMemory(&ti, sizeof(ti));
@@ -1923,6 +2257,34 @@ static void pool_delete(int idx) {
   wchar_t msg[160];
   StringCchPrintfW(msg, 160, L"Deleted Message Pool \"%s\".", oldname);
   set_status(msg, TONE_MUTED);
+}
+
+static void pool_duplicate(int idx) {
+  if (idx < 0 || idx >= g_pool_count) return;
+  pool_sync_current();
+  Pool *src = &g_pools[idx];
+  const wchar_t *orig = src->name ? src->name : L"Pool";
+  wchar_t name[64], base[64];
+  StringCchCopyW(base, 64, orig);
+  StringCchCopyW(name, 64, base);
+  StringCchCatW(name, 64, L" copy");
+  if (pool_find_name(name, 0) >= 0) {
+    for (int n = 2; n < 1000; n++) {
+      StringCchPrintfW(name, 64, L"%s copy %d", base, n);
+      if (pool_find_name(name, 0) < 0) break;
+    }
+  }
+  int newidx = g_pool_count;
+  if (!pool_add_raw(0, name, src->text ? src->text : L"")) {
+    set_status(L"Could not duplicate the Message Pool.", TONE_ERROR);
+    return;
+  }
+  pool_switch(newidx, FALSE);
+  refresh_pool_label();
+  pools_save();
+  wchar_t msg[160];
+  StringCchPrintfW(msg, 160, L"Duplicated Message Pool to \"%s\".", name);
+  set_status(msg, TONE_OK);
 }
 
 /* pool name dialog */
@@ -2180,14 +2542,18 @@ static void pool_popup_metrics(void) {
   pool_footer_y = 1 + pad + pool_visible_rows * pool_row_h;
 }
 
-static void pool_row_icon_rects(RECT row, RECT *ren, RECT *del) {
+static void pool_row_icon_rects(RECT row, RECT *ren, RECT *dup, RECT *del) {
   int bw = S(24);
   int extra = g_pool_count > pool_visible_rows ? S(6) : 0;
   del->right = row.right - S(5) - extra;
   del->left = del->right - bw;
   del->top = row.top + (row.bottom - row.top - bw) / 2;
   del->bottom = del->top + bw;
-  ren->right = del->left - S(2);
+  dup->right = del->left - S(2);
+  dup->left = dup->right - bw;
+  dup->top = del->top;
+  dup->bottom = del->bottom;
+  ren->right = dup->left - S(2);
   ren->left = ren->right - bw;
   ren->top = del->top;
   ren->bottom = del->bottom;
@@ -2219,8 +2585,8 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
     SelectObject(dc, old_brush);
     DeleteObject(dot_brush);
 
-    RECT ren, del;
-    pool_row_icon_rects(row, &ren, &del);
+    RECT ren, dup, del;
+    pool_row_icon_rects(row, &ren, &dup, &del);
     int text_right = ren.left - S(4);
     RECT tr = { row.left + S(26), row.top, text_right, row.bottom };
     draw_str(dc, g_pools[i].name ? g_pools[i].name : L"Pool", tr, A.f_body,
@@ -2228,8 +2594,10 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
     BOOL ren_hot = hover && pool_action == 2;
+    BOOL dup_hot = hover && pool_action == 5;
     BOOL del_hot = hover && pool_action == 3;
     if (ren_hot) fill_rect(dc, ren, A.b_accent_soft);
+    if (dup_hot) fill_rect(dc, dup, A.b_accent_soft);
     if (del_hot) fill_rect(dc, del, A.b_danger_bg);
     HPEN pen = CreatePen(PS_SOLID, S(1),
         ren_hot ? CLR_ACCENT : CLR_FAINT);
@@ -2241,6 +2609,17 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
     MoveToEx(dc, mx + S(2), my - S(4), NULL);
     LineTo(dc, mx + S(4), my - S(4));
     LineTo(dc, mx + S(4), my - S(2));
+    SelectObject(dc, op);
+    DeleteObject(pen);
+
+    pen = CreatePen(PS_SOLID, S(1), dup_hot ? CLR_ACCENT : CLR_FAINT);
+    op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    mx = (dup.left + dup.right) / 2;
+    my = (dup.top + dup.bottom) / 2;
+    Rectangle(dc, mx - S(4), my - S(2), mx + S(2), my + S(4));
+    Rectangle(dc, mx - S(1), my - S(4), mx + S(5), my + S(2));
+    SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(pen);
 
@@ -2298,10 +2677,11 @@ static int pool_popup_hit(HWND hwnd, int x, int y, int *action) {
   if (idx < 0 || idx >= g_pool_count) return -1;
   RECT row = { 1, 1 + pad + (idx - pool_scroll) * pool_row_h,
                rc.right - 1, 1 + pad + (idx - pool_scroll + 1) * pool_row_h };
-  RECT ren, del;
-  pool_row_icon_rects(row, &ren, &del);
+  RECT ren, dup, del;
+  pool_row_icon_rects(row, &ren, &dup, &del);
   POINT pt = { x, y };
   if (PtInRect(&ren, pt)) *action = 2;
+  else if (PtInRect(&dup, pt)) *action = 5;
   else if (PtInRect(&del, pt)) *action = 3;
   else *action = 1;
   return idx;
@@ -2339,6 +2719,13 @@ static void pool_popup_start_rename(int idx) {
   SetFocus(A.text);
 }
 
+static void pool_popup_start_duplicate(int idx) {
+  if (idx < 0 || idx >= g_pool_count) return;
+  close_pool_popup();
+  pool_duplicate(idx);
+  SetFocus(A.text);
+}
+
 static void pool_popup_start_delete(int idx) {
   if (idx < 0 || idx >= g_pool_count) return;
   if (g_pool_count <= 1) {
@@ -2365,6 +2752,7 @@ static void pool_popup_activate(int idx, int action) {
   if (idx < 0 || idx >= g_pool_count) return;
   if (action == 2) pool_popup_start_rename(idx);
   else if (action == 3) pool_popup_start_delete(idx);
+  else if (action == 5) pool_popup_start_duplicate(idx);
   else {
     close_pool_popup();
     pool_switch(idx, TRUE);
@@ -2464,11 +2852,15 @@ static LRESULT CALLBACK pool_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         int act = pool_action;
         if (row < 0) { row = g_pool_index; act = 1; }
         if (row >= 0 && (act || row == g_pool_count))
-          pool_popup_activate(row, row == g_pool_count ? 4 : (act == 2 || act == 3 ? act : 1));
+          pool_popup_activate(row, row == g_pool_count ? 4 : (act == 2 || act == 3 || act == 5 ? act : 1));
         return 0;
       }
       if (wp == VK_F2) {
         if (row >= 0 && row < g_pool_count) pool_popup_start_rename(row);
+        return 0;
+      }
+      if ((GetKeyState(VK_CONTROL) & 0x8000) && (wp == 'D' || wp == 'd')) {
+        if (row >= 0 && row < g_pool_count) pool_popup_start_duplicate(row);
         return 0;
       }
       if (wp == VK_DELETE) {
@@ -2506,6 +2898,7 @@ static void close_pool_popup(void) {
 static void open_pool_popup(void) {
   if (pool_popup) { close_pool_popup(); return; }
   if (g_pool_count <= 0) return;
+  close_choice_popup();
   RECT b, wa;
   GetWindowRect(A.btn_pool, &b);
   work_area(&wa);
@@ -2607,6 +3000,15 @@ static void load_settings(void) {
   A.unit_index = clamp_i(unit, 0, 5);
   SetWindowTextW(A.unit, UNIT_NAMES[A.unit_index]);
 
+  A.order_index = clamp_i((int)GetPrivateProfileIntW(L"ui", L"order", 0, ini), 0, 2);
+  A.paste_mode = GetPrivateProfileIntW(L"ui", L"paste", 0, ini) != 0;
+  A.jitter = GetPrivateProfileIntW(L"ui", L"jitter", 0, ini) != 0;
+  A.shift_enter = GetPrivateProfileIntW(L"ui", L"shift_enter", 0, ini) != 0;
+  A.pinned = GetPrivateProfileIntW(L"ui", L"pinned", 0, ini) != 0;
+  refresh_run_options();
+  /* The topmost style cannot be applied reliably until the window is shown;
+     WinMain schedules WM_APP_PIN once the window has settled. */
+
   const wchar_t *mod_keys[4] = {
     L"hot_start_mods", L"hot_stop_mods", L"hot_pause_mods", L"hot_resume_mods"
   };
@@ -2660,6 +3062,12 @@ static void save_settings(void) {
   StringCchPrintfW(buf, 128, L"%d", A.unit_index);
   WritePrivateProfileStringW(L"ui", L"unit", buf, ini);
   WritePrivateProfileStringW(L"ui", L"infinite", A.inf_opt ? L"1" : L"0", ini);
+  StringCchPrintfW(buf, 128, L"%d", A.order_index);
+  WritePrivateProfileStringW(L"ui", L"order", buf, ini);
+  WritePrivateProfileStringW(L"ui", L"paste", A.paste_mode ? L"1" : L"0", ini);
+  WritePrivateProfileStringW(L"ui", L"jitter", A.jitter ? L"1" : L"0", ini);
+  WritePrivateProfileStringW(L"ui", L"shift_enter", A.shift_enter ? L"1" : L"0", ini);
+  WritePrivateProfileStringW(L"ui", L"pinned", A.pinned ? L"1" : L"0", ini);
 
   const wchar_t *mod_keys[4] = {
     L"hot_start_mods", L"hot_stop_mods", L"hot_pause_mods", L"hot_resume_mods"
@@ -2804,6 +3212,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
 static void open_unit_popup(void) {
   if (A.unit_popup) { close_unit_popup(); return; }
+  close_choice_popup();
   RECT b, wa;
   GetWindowRect(A.unit, &b);
   work_area(&wa);
@@ -2823,6 +3232,193 @@ static void open_unit_popup(void) {
   SetFocus(A.unit_popup);
   unit_popup_ready = TRUE;
   InvalidateRect(A.unit_popup, NULL, TRUE);
+}
+
+/* ---------- order / typing picker ---------- */
+static int choice_row_height(void) { return S(30); }
+
+static int choice_count(void) { return choice_kind == 1 ? 3 : 2; }
+
+static const wchar_t *choice_label(int idx) {
+  static const wchar_t *order[3] = { L"Sequential", L"Random", L"Shuffle" };
+  static const wchar_t *typing[2] = { L"Simulated keystrokes", L"Clipboard paste" };
+  if (choice_kind == 1) return (idx >= 0 && idx < 3) ? order[idx] : L"";
+  return (idx >= 0 && idx < 2) ? typing[idx] : L"";
+}
+
+static int choice_current(void) {
+  return choice_kind == 1 ? A.order_index : (A.paste_mode ? 1 : 0);
+}
+
+static int choice_row_at(HWND h, int y) {
+  int row_h = choice_row_height();
+  RECT rc;
+  GetClientRect(h, &rc);
+  if (y < 1 || y >= rc.bottom - 1) return -1;
+  int idx = (y - 1) / row_h;
+  return idx >= 0 && idx < choice_count() ? idx : -1;
+}
+
+static void close_choice_popup(void) {
+  HWND h = A.order_popup;
+  if (!h) return;
+  A.order_popup = NULL;
+  choice_popup_ready = FALSE;
+  DestroyWindow(h);
+}
+
+static void choose_run_option(int idx) {
+  int kind = choice_kind;
+  close_choice_popup();
+  if (kind == 1) {
+    if (idx < 0 || idx > 2) return;
+    A.order_index = idx;
+    static const wchar_t *names[3] = { L"Sequential", L"Random", L"Shuffle" };
+    wchar_t msg[96];
+    StringCchPrintfW(msg, 96, L"Send order set to %s.", names[idx]);
+    set_status(msg, TONE_MUTED);
+  } else {
+    if (idx < 0 || idx > 1) return;
+    A.paste_mode = idx == 1;
+    set_status(A.paste_mode ? L"Typing mode set to clipboard paste."
+                            : L"Typing mode set to simulated keystrokes.", TONE_MUTED);
+  }
+  refresh_run_options();
+  save_settings();
+  SetFocus(A.text);
+}
+
+static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      fill_rect(dc, rc, A.b_panel);
+      flat_frame(dc, rc, CLR_BORDER);
+      int row_h = choice_row_height();
+      for (int i = 0; i < choice_count(); i++) {
+        RECT row = { 1, 1 + i * row_h, rc.right - 1, 1 + (i + 1) * row_h };
+        if (i == choice_hover) fill_rect(dc, row, A.b_panel2);
+        if (i == choice_current()) {
+          RECT bar = { row.left, row.top + S(4), row.left + S(3), row.bottom - S(4) };
+          fill_rect(dc, bar, A.b_accent);
+        }
+        RECT tr = { row.left + S(12), row.top, row.right - S(8), row.bottom };
+        draw_str(dc, choice_label(i), tr, A.f_body,
+            i == choice_current() ? CLR_TEXT : CLR_MUTED,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (i + 1 < choice_count())
+          hline(dc, row.left + S(8), row.bottom, row.right - row.left - S(16), CLR_BORDER);
+      }
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_MOUSEMOVE: {
+      int idx = choice_row_at(hwnd, GET_Y_LPARAM(lp));
+      if (idx != choice_hover) {
+        choice_hover = idx;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      TRACKMOUSEEVENT tme;
+      ZeroMemory(&tme, sizeof(tme));
+      tme.cbSize = sizeof(tme);
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd;
+      TrackMouseEvent(&tme);
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      if (choice_hover != -1) {
+        choice_hover = -1;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    case WM_SETCURSOR:
+      if (LOWORD(lp) == HTCLIENT) {
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        SetCursor(LoadCursorW(NULL,
+            choice_row_at(hwnd, pt.y) >= 0 ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+      }
+      break;
+    case WM_LBUTTONDOWN:
+      SetCapture(hwnd);
+      return 0;
+    case WM_LBUTTONUP: {
+      ReleaseCapture();
+      int idx = choice_row_at(hwnd, GET_Y_LPARAM(lp));
+      if (idx >= 0) choose_run_option(idx);
+      else close_choice_popup();
+      return 0;
+    }
+    case WM_KEYDOWN: {
+      int idx = choice_hover;
+      if (wp == VK_UP) idx = idx <= 0 ? choice_count() - 1 : idx - 1;
+      else if (wp == VK_DOWN) idx = idx >= choice_count() - 1 ? 0 : idx + 1;
+      else if (wp == VK_HOME) idx = 0;
+      else if (wp == VK_END) idx = choice_count() - 1;
+      else if (wp == VK_RETURN) { choose_run_option(choice_hover); return 0; }
+      else if (wp == VK_ESCAPE) { close_choice_popup(); SetFocus(A.text); return 0; }
+      else return 0;
+      if (idx != choice_hover) {
+        choice_hover = idx;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    }
+    case WM_ACTIVATE:
+      if (choice_popup_ready && LOWORD(wp) == WA_INACTIVE) close_choice_popup();
+      return 0;
+    case WM_KILLFOCUS:
+      if (choice_popup_ready) close_choice_popup();
+      return 0;
+    case WM_DESTROY:
+      if (A.order_popup == hwnd) A.order_popup = NULL;
+      choice_popup_ready = FALSE;
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void open_choice_popup(int kind, HWND anchor) {
+  if (A.order_popup) {
+    BOOL same = choice_kind == kind;
+    close_choice_popup();
+    if (same) { SetFocus(A.text); return; }
+  }
+  if (A.unit_popup) close_unit_popup();
+  close_pool_popup();
+  choice_kind = kind;
+  choice_hover = choice_current();
+  RECT b, wa;
+  GetWindowRect(anchor, &b);
+  work_area(&wa);
+  int row_h = choice_row_height();
+  int count = choice_count();
+  int w = b.right - b.left;
+  if (w < S(168)) w = S(168);
+  int h = row_h * count + 2;
+  int x = b.left;
+  int y = b.bottom + S(2);
+  if (y + h > wa.bottom - S(4)) y = b.top - h - S(2);
+  if (y < wa.top + S(4)) y = wa.top + S(4);
+  if (x + w > wa.right - S(4)) x = wa.right - S(4) - w;
+  if (x < wa.left + S(4)) x = wa.left + S(4);
+  A.order_popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+      CHOICE_POPUP_CLASS, L"", WS_POPUP, x, y, w, h, A.hwnd, NULL,
+      GetModuleHandleW(NULL), NULL);
+  if (!A.order_popup) return;
+  choice_popup_ready = FALSE;
+  ShowWindow(A.order_popup, SW_SHOW);
+  SetFocus(A.order_popup);
+  choice_popup_ready = TRUE;
+  InvalidateRect(A.order_popup, NULL, TRUE);
 }
 
 /* ---------- actions ---------- */
@@ -2846,7 +3442,7 @@ static void stop_typing(void) {
   A.paused = FALSE;
   SetEvent(A.stop);
   set_state(L"Stopping", TONE_WARN);
-  set_status(L"Stopping after the current pass.", TONE_WARN);
+  set_status(L"Stopping after the current line.", TONE_WARN);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
 }
 
@@ -2855,10 +3451,7 @@ static void pause_typing(void) {
   ResetEvent(A.resume);
   A.paused = TRUE;
   set_state(L"Paused", TONE_WARN);
-  wchar_t msg[160];
-  StringCchPrintfW(msg, 160, L"Paused. Press %s to resume.",
-      A.hot_resume_ok ? A.hot_resume_label : L"Resume");
-  set_status(msg, TONE_WARN);
+  set_run_progress_status(L"Paused", TONE_WARN);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
 }
 
@@ -2867,11 +3460,25 @@ static void resume_typing(void) {
   SetEvent(A.resume);
   A.paused = FALSE;
   set_state(L"Running", TONE_OK);
-  wchar_t msg[160];
-  StringCchPrintfW(msg, 160, L"Resumed. Press %s to pause.",
-      A.hot_pause_ok ? A.hot_pause_label : L"Pause");
-  set_status(msg, TONE_OK);
+  set_run_progress_status(L"Running", TONE_OK);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+}
+
+static int count_message_lines(const wchar_t *s, int len) {
+  int count = 0, i = 0;
+  while (i <= len) {
+    int start = i;
+    while (i < len && s[i] != L'\r' && s[i] != L'\n') i++;
+    BOOL blank = TRUE;
+    for (int j = start; j < i; j++) {
+      if (!iswspace(s[j])) { blank = FALSE; break; }
+    }
+    if (!blank) count++;
+    if (i >= len) break;
+    if (s[i] == L'\r' && i + 1 < len && s[i + 1] == L'\n') i += 2;
+    else i++;
+  }
+  return count;
 }
 
 static void start_typing(void) {
@@ -2906,6 +3513,12 @@ static void start_typing(void) {
   run->loops = A.inf_opt ? 0 : read_int(A.edit_loops, 1, 1, 999999);
   run->delay = delay_ms();
   run->infinite = A.inf_opt;
+  run->jitter = A.jitter;
+  run->paste = A.paste_mode;
+  run->shift_enter = A.shift_enter;
+  run->order = A.order_index;
+  int msg_lines = count_message_lines(raw, len);
+  if (msg_lines < 1) msg_lines = 1;
   run->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
   run->resume = CreateEventW(NULL, TRUE, TRUE, NULL);
   if (!run->stop || !run->resume) {
@@ -2923,6 +3536,12 @@ static void start_typing(void) {
   A.paused = FALSE;
   A.finite = !run->infinite;
   A.typed = 0;
+  A.run_pass = 0;
+  A.run_line_no = 0;
+  A.run_line_total = msg_lines;
+  A.run_loops = run->loops;
+  A.run_infinite = run->infinite;
+  A.active_line = 0;
   A.run_start = GetTickCount64();
   A.thread = CreateThread(NULL, 0, typing_thread, run, 0, NULL);
   if (!A.thread) {
@@ -2938,6 +3557,7 @@ static void start_typing(void) {
   }
 
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+  InvalidateRect(A.gutter, NULL, FALSE);
 
   A.progress_pos = 0;
   A.progress_marquee = run->infinite;
@@ -2954,11 +3574,14 @@ static void finish_run(int passes, int status) {
   ULONGLONG elapsed = GetTickCount64() - A.run_start;
   A.running = FALSE;
   A.paused = FALSE;
+  A.active_line = 0;
+  A.run_line_no = 0;
   KillTimer(A.hwnd, 2);
   A.progress_marquee = FALSE;
   A.progress_pos = (A.finite && status == 0) ? 100 : A.progress_pos;
   InvalidateRect(A.progress, NULL, FALSE);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+  InvalidateRect(A.gutter, NULL, TRUE);
 
   if (status == 1) {
     wchar_t c[32], msg[128];
@@ -3464,6 +4087,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       SetFocus(A.text);
       break;
     }
+    case WM_SHOWWINDOW:
+      if (wParam && A.pinned) PostMessageW(hwnd, WM_APP_PIN, 0, 0);
+      break;
     case WM_SIZE:
       if (A.dpi) layout();
       break;
@@ -3565,6 +4191,28 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           sync_loops_status();
           break;
         }
+        case ID_JITTER:
+          A.jitter = !A.jitter;
+          refresh_run_options();
+          save_settings();
+          set_status(A.jitter
+              ? L"Jitter on: each pass waits a random time up to Delay."
+              : L"Jitter off: every pass waits the exact Delay.", TONE_MUTED);
+          break;
+        case ID_SHIFT_ENTER:
+          A.shift_enter = !A.shift_enter;
+          refresh_run_options();
+          save_settings();
+          set_status(A.shift_enter
+              ? L"Each line now ends with Shift+Enter."
+              : L"Each line now ends with Enter.", TONE_MUTED);
+          break;
+        case ID_ORDER:
+          open_choice_popup(1, A.btn_order);
+          break;
+        case ID_TYPING:
+          open_choice_popup(2, A.btn_typing);
+          break;
         case ID_UNIT:
           open_unit_popup();
           break;
@@ -3665,7 +4313,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       POINT pt;
       GetCursorPos(&pt);
       ScreenToClient(hwnd, &pt);
-      if (PtInRect(&A.rc_version, pt)) {
+      if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_pin, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
       }
@@ -3673,6 +4321,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
     case WM_LBUTTONUP: {
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      if (PtInRect(&A.rc_pin, pt)) {
+        A.pinned = !A.pinned;
+        /* Drop any lingering topmost band first, otherwise the first topmost
+           request after startup can be ignored by the shell. */
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (A.pinned)
+          SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        save_settings();
+        set_status(A.pinned ? L"Blurt stays on top of other windows."
+                            : L"Blurt no longer stays on top.", TONE_MUTED);
+        InvalidateRect(hwnd, &A.rc_header, FALSE);
+        break;
+      }
       if (PtInRect(&A.rc_version, pt) && request_update_check())
         set_status(L"Checking for updates...", TONE_BUSY);
       break;
@@ -3687,6 +4350,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       else if (wParam == 3) pause_typing();
       else if (wParam == 4) resume_typing();
       break;
+    case WM_APP_PIN:
+      /* Clear any pending topmost band first: a topmost request issued before
+         the window was shown can leave the window stuck without the style. */
+      SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      if (A.pinned)
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      return 0;
     case WM_APP_PROGRESS:
       A.typed = (int)lParam;
       if (A.finite) {
@@ -3694,6 +4366,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         InvalidateRect(A.progress, NULL, FALSE);
       }
       break;
+    case WM_APP_RUNINFO: {
+      A.run_pass = (int)wParam;
+      A.run_line_no = (int)(lParam & 0xFFFF);
+      int src = (int)((lParam >> 16) & 0xFFFF);
+      if (src > 0) {
+        A.active_line = src;
+        InvalidateRect(A.gutter, NULL, FALSE);
+      }
+      set_run_progress_status(A.paused ? L"Paused" : L"Running",
+          A.paused ? TONE_WARN : TONE_OK);
+      break;
+    }
     case WM_APP_ERROR: {
       wchar_t *text = (wchar_t *)lParam;
       if (text) {
@@ -3723,13 +4407,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
       } else if (wParam == 2 && A.progress_marquee) {
         InvalidateRect(A.progress, NULL, FALSE);
+      } else if (wParam == 3) {
+        KillTimer(hwnd, 3);
+        if (A.pinned) PostMessageW(hwnd, WM_APP_PIN, 0, 0);
       }
       break;
     case WM_CLOSE:
       KillTimer(hwnd, 1);
       KillTimer(hwnd, 2);
+      KillTimer(hwnd, 3);
       close_unit_popup();
       close_pool_popup();
+      close_choice_popup();
       if (A.update_stop) SetEvent(A.update_stop);
       if (A.running) {
         SetEvent(A.stop);
@@ -3837,6 +4526,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   pool_name.lpszClassName = POOL_NAME_CLASS;
   RegisterClassExW(&pool_name);
 
+  WNDCLASSEXW choice;
+  ZeroMemory(&choice, sizeof(choice));
+  choice.cbSize = sizeof(choice);
+  choice.style = CS_DROPSHADOW;
+  choice.lpfnWndProc = choice_popup_proc;
+  choice.hInstance = inst;
+  choice.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  choice.lpszClassName = CHOICE_POPUP_CLASS;
+  RegisterClassExW(&choice);
+
   WNDCLASSEXW wc;
   ZeroMemory(&wc, sizeof(wc));
   wc.cbSize = sizeof(wc);
@@ -3856,6 +4555,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
   ShowWindow(hwnd, show);
   UpdateWindow(hwnd);
+  /* Re-apply after the window has settled: a topmost request issued before
+     first paint can be dropped by the shell. */
+  SetTimer(hwnd, 3, 250, NULL);
 
   MSG msg;
   while (GetMessageW(&msg, NULL, 0, 0) > 0) {
