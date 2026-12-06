@@ -14,6 +14,7 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <winhttp.h>
+#include <shlobj.h>
 #include <strsafe.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -22,12 +23,13 @@
 #include <string.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.5.1"
+#define APP_VERSION    L"v1.5.2"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
 #define POOL_NAME_CLASS  L"BlurtPoolName"
 #define CHOICE_POPUP_CLASS L"BlurtChoicePopup"
+#define TIP_CLASS        L"BlurtTip"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
 #define WM_APP_ERROR    (WM_APP + 3)
@@ -37,6 +39,8 @@
 #define WM_APP_PIN      (WM_APP + 7)
 #define WM_APP_POOL_OK  (WM_APP + 10)
 #define WM_APP_POOL_CANCEL (WM_APP + 11)
+#define WM_APP_TIP_SHOW (WM_APP + 12)
+#define WM_APP_TIP_HIDE (WM_APP + 13)
 
 enum {
   ID_TEXT = 100, ID_PASTE, ID_COPY, ID_CLEAR, ID_LOOPS, ID_SECONDS,
@@ -84,7 +88,7 @@ typedef struct {
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import, btn_pool;
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
   HWND btn_order, btn_typing, chk_jitter, chk_shift;
-  HWND unit, unit_popup, order_popup, progress, tooltip;
+  HWND unit, unit_popup, order_popup, progress;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
   HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_soft,
       b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft, b_busy_soft,
@@ -93,7 +97,7 @@ typedef struct {
   RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
-  RECT rc_progress, rc_status, rc_header, rc_version, rc_pin;
+  RECT rc_progress, rc_status, rc_header, rc_version, rc_pin, rc_boot;
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
   wchar_t pool_tip[192];
@@ -108,7 +112,7 @@ typedef struct {
   int progress_pos;
   int order_index, order_hover;
   BOOL order_popup_ready;
-  BOOL paste_mode, jitter, shift_enter, pinned;
+  BOOL paste_mode, jitter, shift_enter, pinned, autostart;
   int run_pass, run_line_no, run_line_total, run_loops, active_line;
   BOOL run_infinite;
   HANDLE thread, stop, resume;
@@ -142,6 +146,21 @@ static int confirm_hover, confirm_focus;
 static RECT confirm_rc_cancel, confirm_rc_clear;
 static wchar_t confirm_title[96], confirm_body[320], confirm_accept[32];
 static BOOL confirm_danger;
+
+/* Custom tip window: unlike the common-control tooltip it never times out.
+   It stays up for as long as the pointer remains over its tool. */
+typedef struct {
+  HWND tool;
+  const wchar_t *text;
+} Tip;
+#define TIP_MAX 32
+static Tip g_tips[TIP_MAX];
+static int g_tip_count;
+static HWND g_tip_hwnd, g_tip_owner;
+static wchar_t g_tip_text[512];
+static void tip_register(HWND tool, const wchar_t *text);
+static void tip_hide(void);
+static void tip_refresh(HWND tool);
 
 static Pool *g_pools;
 static int g_pool_count, g_pool_cap, g_pool_index, g_next_pool_id = 1;
@@ -353,6 +372,126 @@ static void config_path(wchar_t *out, size_t cch, const wchar_t *name) {
   wchar_t dir[MAX_PATH];
   config_dir(dir, MAX_PATH);
   StringCchPrintfW(out, cch, L"%s\\%s", dir, name);
+}
+
+/* ---------- shell integration ---------- */
+#define AUTOSTART_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+static void exe_path(wchar_t *out, int cch) {
+  if (!GetModuleFileNameW(NULL, out, cch)) out[0] = 0;
+}
+
+static BOOL autostart_read(wchar_t *value, int cch) {
+  HKEY k;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_QUERY_VALUE, &k)
+      != ERROR_SUCCESS)
+    return FALSE;
+  wchar_t buf[1024];
+  DWORD size = sizeof(buf), type = 0;
+  BOOL ok = RegQueryValueExW(k, APP_NAME, NULL, &type, (BYTE *)buf, &size)
+                == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ);
+  RegCloseKey(k);
+  if (ok) {
+    buf[1023] = 0;
+    if (value && cch > 0) StringCchCopyW(value, cch, buf);
+  }
+  return ok;
+}
+
+static BOOL autostart_apply(BOOL on) {
+  HKEY k;
+  if (RegCreateKeyExW(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, NULL, 0,
+        KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS)
+    return FALSE;
+  BOOL ok;
+  if (on) {
+    wchar_t exe[MAX_PATH], val[MAX_PATH + 8];
+    exe_path(exe, MAX_PATH);
+    StringCchPrintfW(val, MAX_PATH + 8, L"\"%s\"", exe);
+    ok = RegSetValueExW(k, APP_NAME, 0, REG_SZ, (const BYTE *)val,
+        (DWORD)((wcslen(val) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+  } else {
+    LONG rc = RegDeleteValueW(k, APP_NAME);
+    ok = rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND;
+  }
+  RegCloseKey(k);
+  return ok;
+}
+
+/* Enabled if the Run value exists; rewrite it when the exe has moved. */
+static BOOL autostart_sync(void) {
+  wchar_t cur[1024];
+  if (!autostart_read(cur, 1024)) return FALSE;
+  wchar_t exe[MAX_PATH], want[MAX_PATH + 8];
+  exe_path(exe, MAX_PATH);
+  StringCchPrintfW(want, MAX_PATH + 8, L"\"%s\"", exe);
+  if (_wcsicmp(cur, want) != 0) autostart_apply(TRUE);
+  return TRUE;
+}
+
+static BOOL shortcut_matches(const wchar_t *path, const wchar_t *target) {
+  IShellLinkW *sl = NULL;
+  IPersistFile *pf = NULL;
+  BOOL same = FALSE;
+  if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+        &IID_IShellLinkW, (void **)&sl)))
+    return FALSE;
+  if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
+    if (SUCCEEDED(pf->lpVtbl->Load(pf, path, STGM_READ))) {
+      wchar_t cur[MAX_PATH];
+      WIN32_FIND_DATAW fd;
+      if (SUCCEEDED(sl->lpVtbl->GetPath(sl, cur, MAX_PATH, &fd, SLGP_RAWPATH)) &&
+          _wcsicmp(cur, target) == 0)
+        same = TRUE;
+    }
+    pf->lpVtbl->Release(pf);
+  }
+  sl->lpVtbl->Release(sl);
+  return same;
+}
+
+static BOOL shortcut_write(const wchar_t *path, const wchar_t *target,
+    const wchar_t *workdir) {
+  IShellLinkW *sl = NULL;
+  IPersistFile *pf = NULL;
+  BOOL ok = FALSE;
+  if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+        &IID_IShellLinkW, (void **)&sl)))
+    return FALSE;
+  sl->lpVtbl->SetPath(sl, target);
+  sl->lpVtbl->SetWorkingDirectory(sl, workdir);
+  sl->lpVtbl->SetIconLocation(sl, target, 0);
+  sl->lpVtbl->SetDescription(sl, L"Blurt - instant auto-typer");
+  if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
+    ok = SUCCEEDED(pf->lpVtbl->Save(pf, path, TRUE));
+    pf->lpVtbl->Release(pf);
+  }
+  sl->lpVtbl->Release(sl);
+  return ok;
+}
+
+static void ensure_shortcut(const wchar_t *folder, const wchar_t *exe,
+    const wchar_t *workdir) {
+  if (!folder || !folder[0] || !exe || !exe[0]) return;
+  wchar_t path[MAX_PATH];
+  if (StringCchPrintfW(path, MAX_PATH, L"%s\\Blurt.lnk", folder) != S_OK) return;
+  if (!shortcut_matches(path, exe)) shortcut_write(path, exe, workdir);
+}
+
+/* Enforced on every launch: a "Blurt" shortcut on the desktop and in the
+   Start Menu, kept pointed at this copy of the executable. */
+static void ensure_integrations(void) {
+  wchar_t exe[MAX_PATH], workdir[MAX_PATH], folder[MAX_PATH];
+  exe_path(exe, MAX_PATH);
+  if (!exe[0]) return;
+  StringCchCopyW(workdir, MAX_PATH, exe);
+  wchar_t *slash = wcsrchr(workdir, L'\\');
+  if (slash) *slash = 0;
+  if (SHGetFolderPathW(NULL, CSIDL_DESKTOPDIRECTORY, NULL, SHGFP_TYPE_CURRENT, folder) == S_OK)
+    ensure_shortcut(folder, exe, workdir);
+  if (SHGetFolderPathW(NULL, CSIDL_PROGRAMS, NULL, SHGFP_TYPE_CURRENT, folder) == S_OK)
+    ensure_shortcut(folder, exe, workdir);
 }
 
 static wchar_t *file_read_utf8(const wchar_t *path) {
@@ -960,10 +1099,7 @@ static void apply_fonts(void) {
   SendMessageW(A.btn_hot_pause, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.btn_hot_resume, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.btn_pool, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-  if (A.tooltip) {
-    SendMessageW(A.tooltip, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-    SendMessageW(A.tooltip, TTM_SETMAXTIPWIDTH, 0, S(300));
-  }
+  tip_hide();
 }
 
 static void rebuild_fonts(void) {
@@ -1014,50 +1150,160 @@ static void center_window(HWND hwnd) {
 }
 
 /* ---------- controls ---------- */
-static void tooltip_add(HWND tool, const wchar_t *text) {
-  if (!A.tooltip || !tool) return;
-  TOOLINFOW ti;
-  ZeroMemory(&ti, sizeof(ti));
-  ti.cbSize = sizeof(ti);
-  ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-  ti.hwnd = A.hwnd;
-  ti.uId = (UINT_PTR)tool;
-  ti.lpszText = (LPWSTR)text;
-  if (SendMessageW(A.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti)) return;
-  /* Without a Common Controls v6 manifest the control wants the older,
-     shorter TOOLINFO layout. Retry once so tooltips work either way. */
-  ti.cbSize = (UINT)(FIELD_OFFSET(TOOLINFOW, lParam) + sizeof(LPARAM));
-  SendMessageW(A.tooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+static void tip_hide(void) {
+  if (g_tip_hwnd && IsWindowVisible(g_tip_hwnd)) ShowWindow(g_tip_hwnd, SW_HIDE);
+  g_tip_owner = NULL;
 }
 
-static void create_tooltips(void) {
-  A.tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
-      WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0, 0, 0, 0,
-      A.hwnd, NULL, GetModuleHandleW(NULL), NULL);
-  if (!A.tooltip) return;
-  SetWindowTheme(A.tooltip, L"", L"");
-  SendMessageW(A.tooltip, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-  SendMessageW(A.tooltip, TTM_SETTIPBKCOLOR, (WPARAM)CLR_PANEL2, 0);
-  SendMessageW(A.tooltip, TTM_SETTIPTEXTCOLOR, (WPARAM)CLR_TEXT, 0);
-  SendMessageW(A.tooltip, TTM_SETMAXTIPWIDTH, 0, S(300));
-  SendMessageW(A.tooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 0);
-  SendMessageW(A.tooltip, TTM_SETDELAYTIME, TTDT_RESHOW, 0);
+static const wchar_t *tip_lookup(HWND tool) {
+  for (int i = 0; i < g_tip_count; i++)
+    if (g_tips[i].tool == tool) return g_tips[i].text;
+  return NULL;
+}
 
-  tooltip_add(A.btn_import, L"Open a .txt file into the Message Pool");
-  tooltip_add(A.btn_export, L"Save the Message Pool as a .txt file");
-  tooltip_add(A.btn_paste, L"Replace the Message Pool with clipboard text");
-  tooltip_add(A.btn_copy, L"Copy all Message Pool text to the clipboard");
-  tooltip_add(A.btn_clear, L"Delete all Message Pool text (asks first)");
+/* Show a tip just below its tool (above it when there is no room below). The
+   tip has no lifetime timer: it stays until the pointer leaves the tool. */
+static void tip_show_at(const wchar_t *text, const RECT *tool, HWND owner) {
+  if (!g_tip_hwnd || !text || !*text) return;
+  StringCchCopyW(g_tip_text, 512, text);
+  g_tip_owner = owner;
+
+  HDC dc = GetDC(g_tip_hwnd);
+  HGDIOBJ of = SelectObject(dc, A.f_sub);
+  RECT calc = { 0, 0, S(300), 0 };
+  DrawTextW(dc, g_tip_text, -1, &calc,
+      DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+  SelectObject(dc, of);
+  ReleaseDC(g_tip_hwnd, dc);
+
+  int tw = calc.right + S(20);
+  int th = calc.bottom + S(14);
+  if (tw < S(44)) tw = S(44);
+
+  POINT anchor = { tool->left, tool->top };
+  MONITORINFO mi;
+  ZeroMemory(&mi, sizeof(mi));
+  mi.cbSize = sizeof(mi);
+  HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+  if (!GetMonitorInfoW(mon, &mi)) {
+    mi.rcWork.left = tool->left;
+    mi.rcWork.top = tool->top;
+    mi.rcWork.right = tool->right + tw;
+    mi.rcWork.bottom = tool->bottom + th;
+  }
+
+  int x = tool->left;
+  int y = tool->bottom + S(4);
+  if (y + th > mi.rcWork.bottom) y = tool->top - th - S(4);
+  if (y < mi.rcWork.top) y = mi.rcWork.top;
+  if (x + tw > mi.rcWork.right) x = mi.rcWork.right - tw;
+  if (x < mi.rcWork.left) x = mi.rcWork.left;
+
+  SetWindowPos(g_tip_hwnd, HWND_TOPMOST, x, y, tw, th,
+      SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  InvalidateRect(g_tip_hwnd, NULL, TRUE);
+  UpdateWindow(g_tip_hwnd);
+}
+
+static void tip_refresh(HWND tool) {
+  if (!tool || g_tip_owner != tool || !g_tip_hwnd ||
+      !IsWindowVisible(g_tip_hwnd)) return;
+  RECT r;
+  GetWindowRect(tool, &r);
+  tip_show_at(tip_lookup(tool), &r, tool);
+}
+
+static LRESULT CALLBACK tip_child_proc(HWND hwnd, UINT msg, WPARAM wParam,
+    LPARAM lParam, UINT_PTR id, DWORD_PTR ref) {
+  (void)ref;
+  switch (msg) {
+    case WM_MOUSEMOVE: {
+      TRACKMOUSEEVENT tme;
+      tme.cbSize = sizeof(tme);
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd;
+      tme.dwHoverTime = 0;
+      TrackMouseEvent(&tme);
+      PostMessageW(A.hwnd, WM_APP_TIP_SHOW, (WPARAM)hwnd, 0);
+      break;
+    }
+    case WM_MOUSELEAVE:
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_MOUSEWHEEL:
+      PostMessageW(A.hwnd, WM_APP_TIP_HIDE, (WPARAM)hwnd, 0);
+      break;
+    case WM_NCDESTROY:
+      RemoveWindowSubclass(hwnd, tip_child_proc, id);
+      break;
+  }
+  return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+static void tip_register(HWND tool, const wchar_t *text) {
+  if (!tool || g_tip_count >= TIP_MAX) return;
+  g_tips[g_tip_count].tool = tool;
+  g_tips[g_tip_count].text = text;
+  SetWindowSubclass(tool, tip_child_proc, 1, (DWORD_PTR)g_tip_count);
+  g_tip_count++;
+}
+
+static LRESULT CALLBACK tip_proc(HWND hwnd, UINT msg, WPARAM wParam,
+    LPARAM lParam) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_NCHITTEST:
+      return HTTRANSPARENT;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      fill_rect(dc, rc, A.b_panel2);
+      flat_frame(dc, rc, CLR_BORDER);
+      RECT tr = rc;
+      tr.left += S(10); tr.right -= S(10);
+      tr.top += S(7); tr.bottom -= S(7);
+      HGDIOBJ of = SelectObject(dc, A.f_sub);
+      SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, CLR_TEXT);
+      DrawTextW(dc, g_tip_text, -1, &tr,
+          DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+      SelectObject(dc, of);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_NCDESTROY:
+      g_tip_hwnd = NULL;
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void create_tips(void) {
+  g_tip_hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+      TIP_CLASS, NULL, WS_POPUP, 0, 0, 0, 0, A.hwnd, NULL,
+      GetModuleHandleW(NULL), NULL);
+  if (!g_tip_hwnd) return;
+
+  tip_register(A.btn_import, L"Open a .txt file into the Message Pool");
+  tip_register(A.btn_export, L"Save the Message Pool as a .txt file");
+  tip_register(A.btn_paste, L"Replace the Message Pool with clipboard text");
+  tip_register(A.btn_copy, L"Copy all Message Pool text to the clipboard");
+  tip_register(A.btn_clear, L"Delete all Message Pool text (asks first)");
   StringCchCopyW(A.pool_tip, 192,
       L"Switch, create, rename, duplicate or delete message pools");
-  tooltip_add(A.btn_pool, A.pool_tip);
-  tooltip_add(A.btn_hot_pause, L"Pause an active run");
-  tooltip_add(A.btn_hot_resume, L"Resume a paused run");
-  tooltip_add(A.btn_order, L"Send order: Sequential, Random, or Shuffle without repeats");
-  tooltip_add(A.btn_typing, L"Type simulated keystrokes, or paste each line from the clipboard");
-  tooltip_add(A.chk_jitter, L"Randomize each pass delay between 0 and the Delay value");
-  tooltip_add(A.chk_shift, L"Finish each line with Shift+Enter instead of Enter");
-  tooltip_add(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
+  tip_register(A.btn_pool, A.pool_tip);
+  tip_register(A.btn_hot_pause, L"Pause an active run");
+  tip_register(A.btn_hot_resume, L"Resume a paused run");
+  tip_register(A.btn_order, L"Send order: Sequential, Random, or Shuffle without repeats");
+  tip_register(A.btn_typing, L"Type simulated keystrokes, or paste each line from the clipboard");
+  tip_register(A.chk_jitter, L"Randomize each pass delay between 0 and the Delay value");
+  tip_register(A.chk_shift, L"Finish each line with Shift+Enter instead of Enter");
+  tip_register(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
 }
 
 static void create_controls(HWND hwnd) {
@@ -1125,7 +1371,7 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_PROGRESS, inst, NULL);
 
   apply_fonts();
-  create_tooltips();
+  create_tips();
 }
 
 static void refresh_hotkey_labels(void) {
@@ -1360,6 +1606,25 @@ static void draw_pin(HDC dc, RECT r, BOOL on) {
   DeleteObject(pen);
 }
 
+static void draw_boot(HDC dc, RECT r, BOOL on) {
+  int cx = (r.left + r.right) / 2;
+  int cy = (r.top + r.bottom) / 2;
+  COLORREF c = on ? CLR_ACCENT : CLR_FAINT;
+  int rad = S(6);
+  HPEN pen = CreatePen(PS_SOLID, S(2), c);
+  HGDIOBJ op = SelectObject(dc, pen);
+  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  Ellipse(dc, cx - rad, cy - rad + S(1), cx + rad, cy + rad + S(1));
+  SelectObject(dc, ob);
+  /* Break the ring at the top so it reads as a power symbol. */
+  RECT gap = { cx - S(2), cy - rad - S(2), cx + S(2), cy - rad + S(4) };
+  fill_rect(dc, gap, brush_bg());
+  MoveToEx(dc, cx, cy - rad - S(3), NULL);
+  LineTo(dc, cx, cy + S(1));
+  SelectObject(dc, op);
+  DeleteObject(pen);
+}
+
 static void paint(HDC dc, RECT client) {
   int gl = A.compact ? S(10) : S(16);
   int vo = A.compact ? S(2) : S(6);
@@ -1383,13 +1648,16 @@ static void paint(HDC dc, RECT client) {
   set_rect(&A.rc_pin, ver.left - S(8) - pin_w, A.rc_header.top,
       ver.left - S(8), A.rc_header.bottom);
   draw_pin(dc, A.rc_pin, A.pinned);
+  set_rect(&A.rc_boot, A.rc_pin.left - S(6) - pin_w, A.rc_header.top,
+      A.rc_pin.left - S(6), A.rc_header.bottom);
+  draw_boot(dc, A.rc_boot, A.autostart);
 
   int title_w = text_w(dc, A.f_title, APP_NAME);
   int badge_h = A.compact ? S(18) : S(20);
   int badge_w = text_w(dc, A.f_chip, A.state) + S(27);
   int badge_x = A.rc_header.left + title_w + S(10);
   int badge_y = (A.rc_header.top + A.rc_header.bottom - badge_h) / 2;
-  int badge_limit = A.rc_pin.left - S(12);
+  int badge_limit = A.rc_boot.left - S(12);
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
   if (badge_w < S(46)) badge_w = S(46);
   RECT badge = { badge_x, badge_y, badge_x + badge_w, badge_y + badge_h };
@@ -2155,23 +2423,14 @@ static void refresh_pool_label(void) {
 }
 
 static void refresh_pool_tooltip(void) {
-  if (!A.tooltip || !A.btn_pool) return;
+  if (!A.btn_pool) return;
   Pool *p = pool_current();
   const wchar_t *name = (p && p->name && p->name[0]) ? p->name : L"Message Pool";
   StringCchPrintfW(A.pool_tip, 192,
       L"%s\n%d chars \x00B7 %d words \x00B7 %d lines\n"
       L"Switch, create, rename, duplicate or delete message pools",
       name, A.chars, A.words, A.lines);
-  TOOLINFOW ti;
-  ZeroMemory(&ti, sizeof(ti));
-  ti.cbSize = sizeof(ti);
-  ti.uFlags = TTF_IDISHWND;
-  ti.hwnd = A.hwnd;
-  ti.uId = (UINT_PTR)A.btn_pool;
-  ti.lpszText = A.pool_tip;
-  if (SendMessageW(A.tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti)) return;
-  ti.cbSize = (UINT)(FIELD_OFFSET(TOOLINFOW, lParam) + sizeof(LPARAM));
-  SendMessageW(A.tooltip, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+  tip_refresh(A.btn_pool);
 }
 
 static void pool_switch(int idx, BOOL announce) {
@@ -3013,6 +3272,7 @@ static void load_settings(void) {
   A.jitter = GetPrivateProfileIntW(L"ui", L"jitter", 0, ini) != 0;
   A.shift_enter = GetPrivateProfileIntW(L"ui", L"shift_enter", 0, ini) != 0;
   A.pinned = GetPrivateProfileIntW(L"ui", L"pinned", 0, ini) != 0;
+  A.autostart = autostart_sync();
   refresh_run_options();
   /* The topmost style cannot be applied reliably until the window is shown;
      WinMain schedules WM_APP_PIN once the window has settled. */
@@ -4096,10 +4356,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     }
     case WM_SHOWWINDOW:
-      if (wParam && A.pinned) PostMessageW(hwnd, WM_APP_PIN, 0, 0);
+      if (!wParam) tip_hide();
+      else if (A.pinned) PostMessageW(hwnd, WM_APP_PIN, 0, 0);
       break;
     case WM_SIZE:
       if (A.dpi) layout();
+      tip_hide();
       break;
     case WM_GETMINMAXINFO: {
       MINMAXINFO *mmi = (MINMAXINFO *)lParam;
@@ -4317,11 +4579,49 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       commit_hotkey(A.capture, vk);
       return 0;
     }
+    case WM_MOUSEMOVE: {
+      POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      const wchar_t *text = NULL;
+      RECT anchor = { 0, 0, 0, 0 };
+      if (PtInRect(&A.rc_pin, pt)) {
+        text = L"Keep Blurt above other windows";
+        anchor = A.rc_pin;
+      } else if (PtInRect(&A.rc_boot, pt)) {
+        text = L"Start Blurt with Windows";
+        anchor = A.rc_boot;
+      } else if (PtInRect(&A.rc_version, pt)) {
+        text = L"Check for updates";
+        anchor = A.rc_version;
+      }
+      if (text) {
+        TRACKMOUSEEVENT tme;
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        tme.dwHoverTime = 0;
+        TrackMouseEvent(&tme);
+        POINT tl = { anchor.left, anchor.top };
+        POINT br = { anchor.right, anchor.bottom };
+        ClientToScreen(hwnd, &tl);
+        ClientToScreen(hwnd, &br);
+        RECT screen = { tl.x, tl.y, br.x, br.y };
+        if (!(g_tip_owner == hwnd && g_tip_hwnd &&
+              IsWindowVisible(g_tip_hwnd) && !lstrcmpW(g_tip_text, text)))
+          tip_show_at(text, &screen, hwnd);
+      } else if (g_tip_owner == hwnd) {
+        tip_hide();
+      }
+      break;
+    }
+    case WM_MOUSELEAVE:
+      if (g_tip_owner == hwnd) tip_hide();
+      break;
     case WM_SETCURSOR: {
       POINT pt;
       GetCursorPos(&pt);
       ScreenToClient(hwnd, &pt);
-      if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_pin, pt)) {
+      if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_pin, pt) ||
+          PtInRect(&A.rc_boot, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
       }
@@ -4329,6 +4629,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
     case WM_LBUTTONUP: {
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      if (PtInRect(&A.rc_boot, pt)) {
+        BOOL want = !A.autostart;
+        if (autostart_apply(want)) {
+          A.autostart = want;
+          set_status(want ? L"Blurt starts with Windows."
+                          : L"Blurt will not start with Windows.", TONE_MUTED);
+        } else {
+          set_status(L"Could not change the Windows startup setting.",
+              TONE_ERROR);
+        }
+        InvalidateRect(hwnd, &A.rc_header, FALSE);
+        break;
+      }
       if (PtInRect(&A.rc_pin, pt)) {
         A.pinned = !A.pinned;
         /* Drop any lingering topmost band first, otherwise the first topmost
@@ -4351,12 +4664,29 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_SETFOCUS:
       if (!A.running && !A.capture && !focus_to_unit) SetFocus(A.text);
       break;
+    case WM_ACTIVATE:
+      if (LOWORD(wParam) == WA_INACTIVE) tip_hide();
+      break;
     case WM_HOTKEY:
       if (modal_active || A.capture) break;
       if (wParam == 1) start_typing();
       else if (wParam == 2) stop_typing();
       else if (wParam == 3) pause_typing();
       else if (wParam == 4) resume_typing();
+      break;
+    case WM_APP_TIP_SHOW: {
+      const wchar_t *text = tip_lookup((HWND)wParam);
+      if (!text) break;
+      if (g_tip_owner == (HWND)wParam && g_tip_hwnd &&
+          IsWindowVisible(g_tip_hwnd) && !lstrcmpW(g_tip_text, text))
+        break;
+      RECT r;
+      GetWindowRect((HWND)wParam, &r);
+      tip_show_at(text, &r, (HWND)wParam);
+      break;
+    }
+    case WM_APP_TIP_HIDE:
+      if (!wParam || (HWND)wParam == g_tip_owner) tip_hide();
       break;
     case WM_APP_PIN:
       /* Clear any pending topmost band first: a topmost request issued before
@@ -4424,6 +4754,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       KillTimer(hwnd, 1);
       KillTimer(hwnd, 2);
       KillTimer(hwnd, 3);
+      tip_hide();
       close_unit_popup();
       close_pool_popup();
       close_choice_popup();
@@ -4447,7 +4778,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (A.update_thread) CloseHandle(A.update_thread);
       if (A.update_stop) CloseHandle(A.update_stop);
       if (A.update_wake) CloseHandle(A.update_wake);
-      if (A.tooltip && IsWindow(A.tooltip)) DestroyWindow(A.tooltip);
+      if (g_tip_hwnd && IsWindow(g_tip_hwnd)) DestroyWindow(g_tip_hwnd);
       free(A.update_path);
       for (int i = 0; i < g_pool_count; i++) {
         free(g_pools[i].name);
@@ -4494,6 +4825,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     return 0;
   }
   if (!cleanup_update_files()) cleanup_ticks = 5;
+
+  HRESULT hrco = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
   WNDCLASSEXW popup;
   ZeroMemory(&popup, sizeof(popup));
@@ -4544,6 +4877,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   choice.lpszClassName = CHOICE_POPUP_CLASS;
   RegisterClassExW(&choice);
 
+  WNDCLASSEXW tip;
+  ZeroMemory(&tip, sizeof(tip));
+  tip.cbSize = sizeof(tip);
+  tip.style = CS_DROPSHADOW;
+  tip.lpfnWndProc = tip_proc;
+  tip.hInstance = inst;
+  tip.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  tip.lpszClassName = TIP_CLASS;
+  RegisterClassExW(&tip);
+
   WNDCLASSEXW wc;
   ZeroMemory(&wc, sizeof(wc));
   wc.cbSize = sizeof(wc);
@@ -4559,10 +4902,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   HWND hwnd = CreateWindowExW(0, CLASS_NAME, APP_NAME,
       WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
       CW_USEDEFAULT, CW_USEDEFAULT, 820, 700, NULL, NULL, inst, NULL);
-  if (!hwnd) return 1;
+  if (!hwnd) {
+    if (SUCCEEDED(hrco)) CoUninitialize();
+    return 1;
+  }
 
   ShowWindow(hwnd, show);
   UpdateWindow(hwnd);
+  /* Enforced shell integration: keep the desktop and Start Menu shortcuts
+     present and pointed at this executable. */
+  ensure_integrations();
   /* Re-apply after the window has settled: a topmost request issued before
      first paint can be dropped by the shell. */
   SetTimer(hwnd, 3, 250, NULL);
@@ -4572,5 +4921,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
+  if (SUCCEEDED(hrco)) CoUninitialize();
   return (int)msg.wParam;
 }

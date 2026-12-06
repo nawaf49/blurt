@@ -2,7 +2,7 @@
 
 Blurt types the text in its Message Pool into whatever window you had focused. Put your text in, focus the other window, press F8. Press F9 to stop.
 
-Download `Blurt.exe` from Releases and run it. No installer.
+Download `Blurt.exe` from Releases and run it. No installer. Blurt puts its own `Blurt` shortcut on your desktop and in the Start Menu the first time it runs, and refreshes it if the exe moves.
 
 There are no start or stop buttons. F8 starts, F9 stops, F10 pauses and F11 resumes. Click the hotkey buttons in Blurt to change any of them; Esc cancels while choosing a key. Pause only works during a run, Resume only works while paused, and Stop ends the run completely. Blurt won't type into itself — focus another window first.
 
@@ -16,7 +16,7 @@ Loops is how many times the text repeats. Tick Infinite for no limit; the loop f
 
 Order chooses Sequential, Random (lines picked at random, repeats allowed) or Shuffle (every line once per pass in a fresh order). Typing chooses simulated keystrokes or an instant clipboard Paste, and each line finishes with either Enter or Shift+Enter. Every pass ends on a new line. F9 always stops immediately, even during a `0` delay run.
 
-Settings and your pools stay in `%APPDATA%\Blurt`. The window is DPI aware and scales cleanly at 1080p, 1440p, 4K and any Windows display scaling. Click the pin in the top-right header to keep Blurt above other windows; the choice is remembered across restarts.
+Settings and your pools stay in `%APPDATA%\Blurt`. The window is DPI aware and scales cleanly at 1080p, 1440p, 4K and any Windows display scaling. Hover any control to see what it does. Click the pin in the top-right header to keep Blurt above other windows; the choice is remembered across restarts. Click the power icon beside it to start Blurt with Windows; that choice is remembered too.
 
 Blurt checks for a newer release as soon as it starts, and keeps checking quietly in the background. Click the version label in the top-right corner to check again right away. It only installs an update when no run is in progress.
 
