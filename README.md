@@ -6,7 +6,7 @@ Download `Blurt.exe` from Releases and run it. No installer. Blurt puts its own 
 
 There are no start or stop buttons. F8 starts, F9 stops, F10 pauses and F11 resumes. Click the hotkey buttons in Blurt to change any of them; Esc cancels while choosing a key. If a key is already taken by another app, or already used by another Blurt action, the activity banner warns you and the old key is kept. Pause only works during a run, Resume only works while paused, and Stop ends the run completely. Blurt won't type into itself — focus another window first.
 
-The badge beside the Blurt title shows the current state: Idle, Running, Paused or Listening. It tints green while running, amber while paused, and blue while listening. While a run is running or paused it also shows loop and line progress, such as `Running · Loop 4/∞ · Line 2/2`. The activity banner along the bottom reports app events such as run progress, settings changes and pool switches. Its accent stripe tints by event type: gray for settings, green for success, amber for warnings, red for errors and blue while busy.
+The badge beside the Blurt title shows the current state: Idle, Running, Paused or Listening. It tints green while running, amber while paused, and blue while listening. While a run is running or paused it also shows loop and line progress, such as `Running · Loop 4/∞ · Line 2/2`. Hover the badge for a session summary: how many messages Blurt has sent and how long it has actively typed since launch. Paused time, Dry Run previews and stopped lines are not counted, and the totals reset when Blurt restarts. The activity banner along the bottom reports app events such as run progress, settings changes and pool switches. Its accent stripe tints by event type: gray for settings, green for success, amber for warnings, red for errors and blue while busy.
 
 The Message Pool button above the text shows the active pool and a live character, word and line count. Hover it for the full count of the active pool. Open it to switch pools, create a new one with `+ New Pool`, or rename, duplicate and delete existing pools; delete asks first. Pools are unlimited and keep separate text. Press Ctrl+F to search inside a large pool: Enter jumps to the next match, Shift+Enter to the previous one, and Esc closes the search bar.
 
@@ -22,7 +22,7 @@ The options gear in the header opens tray, cue, auto-stop and per-pool settings.
 
 Settings, pools and pool profiles stay in `%APPDATA%\Blurt`. The window is DPI aware and scales cleanly at 1080p, 1440p, 4K and any Windows display scaling. Hover any control to see what it does. Click the power icon beside the version label to start Blurt with Windows; that choice is remembered too.
 
-Blurt checks for a newer release as soon as it starts, and keeps checking quietly in the background. Click the version label in the top-right corner to check again right away. It only installs an update when no run is in progress.
+Blurt checks for a newer release as soon as it starts, and keeps checking quietly in the background. Click the version label in the top-right corner to open a compact About and Shortcuts card: it lists the global hotkeys, a short What’s New note, the live update state and a `Check now` button. The card closes with Esc or by clicking elsewhere. It only installs an update when no run is in progress.
 
 Windows 10 or 11. If the target app is running as admin, run Blurt as admin too. Some games and secure password fields ignore simulated keystrokes.
 

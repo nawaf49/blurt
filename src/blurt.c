@@ -25,13 +25,14 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.6.0"
+#define APP_VERSION    L"v1.6.1"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
 #define POOL_NAME_CLASS  L"BlurtPoolName"
 #define CHOICE_POPUP_CLASS L"BlurtChoicePopup"
 #define OPTIONS_CLASS    L"BlurtOptions"
+#define ABOUT_CLASS      L"BlurtAbout"
 #define TIP_CLASS        L"BlurtTip"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
@@ -114,6 +115,7 @@ typedef struct {
   RECT rc_msg_hint, rc_hot_hint;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
   RECT rc_progress, rc_status, rc_header, rc_version, rc_boot, rc_options;
+  RECT rc_badge;
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
   wchar_t pool_tip[192];
@@ -144,6 +146,8 @@ typedef struct {
   BOOL autostop_hit, quitting, tray_added;
   int run_pass, run_line_no, run_line_total, run_loops, active_line;
   volatile int run_sent;
+  LONG session_msgs;
+  ULONGLONG session_active_ms, active_start;
   BOOL run_infinite;
   HANDLE thread, stop, resume;
   ULONGLONG run_start;
@@ -152,6 +156,8 @@ typedef struct {
   wchar_t *update_path;
   volatile BOOL update_ready;
   volatile BOOL update_manual;
+  int update_state;
+  BOOL update_checking;
 } App;
 
 typedef struct {
@@ -192,6 +198,7 @@ static Tip g_tips[TIP_MAX];
 static int g_tip_count;
 static HWND g_tip_hwnd, g_tip_owner;
 static wchar_t g_tip_text[512];
+static BOOL g_tip_badge;
 static void tip_register(HWND tool, const wchar_t *text);
 static void tip_hide(void);
 static void tip_refresh(HWND tool);
@@ -218,6 +225,11 @@ static int options_hover;
 static RECT options_row_rc[OPTION_ROWS], options_rc_minutes, options_rc_messages;
 static RECT options_rc_close;
 
+static HWND about_popup;
+static BOOL about_ready;
+static int about_hover;
+static RECT about_rc_check, about_rc_close;
+
 static DWORD g_hot_err[4];
 static UINT g_tray_id = 1;
 static HWND g_tray_prev;
@@ -236,6 +248,12 @@ static void close_unit_popup(void);
 static void close_options_popup(void);
 static void open_options_popup(void);
 static void options_commit(void);
+static void close_about_popup(void);
+static void open_about_popup(void);
+static void toggle_about_popup(void);
+static void about_invalidate(void);
+static void session_stats_text(wchar_t *buf, int cch);
+static ULONGLONG session_active_now(void);
 static void layout(void);
 static void tray_sync(void);
 static void tray_balloon(const wchar_t *title, const wchar_t *text, int kind);
@@ -935,6 +953,7 @@ static DWORD WINAPI typing_thread(LPVOID param) {
       typed += line_len;
       percent = total > 0 ? (int)((long long)typed * 100 / total) : 0;
       post_progress(percent, typed, &last_prog);
+      InterlockedIncrement((LONG *)&A.run_sent);
 
       /* The delay belongs between lines, not just between passes: send one
          line, then wait before starting the next. The same wait covers the
@@ -999,6 +1018,42 @@ static void sync_state_badge(void) {
   else if (A.running && A.paused) set_state(L"Paused", TONE_WARN);
   else if (A.running) set_state(L"Running", TONE_OK);
   else set_state(L"Idle", TONE_MUTED);
+}
+
+/* ---------- session statistics ---------- */
+static ULONGLONG session_active_now(void) {
+  ULONGLONG ms = A.session_active_ms;
+  if (A.active_start) ms += GetTickCount64() - A.active_start;
+  return ms;
+}
+
+static void session_active_begin(void) {
+  A.active_start = GetTickCount64();
+}
+
+static void session_active_commit(void) {
+  if (!A.active_start) return;
+  A.session_active_ms += GetTickCount64() - A.active_start;
+  A.active_start = 0;
+}
+
+static void session_duration_text(ULONGLONG ms, wchar_t *buf, int cch) {
+  unsigned long long s = ms / 1000;
+  if (s < 60)
+    StringCchPrintfW(buf, cch, L"%llus", s);
+  else if (s < 3600)
+    StringCchPrintfW(buf, cch, L"%llum %02llus", s / 60, s % 60);
+  else
+    StringCchPrintfW(buf, cch, L"%lluh %02llum", s / 3600, (s % 3600) / 60);
+}
+
+static void session_stats_text(wchar_t *buf, int cch) {
+  LONG msgs = A.session_msgs + A.run_sent;
+  wchar_t dur[32];
+  session_duration_text(session_active_now(), dur, 32);
+  StringCchPrintfW(buf, cch,
+      L"This session\n%ld message%s sent \x00B7 %s active\nCounts reset when Blurt restarts.",
+      msgs, msgs == 1 ? L"" : L"s", dur);
 }
 
 static BOOL is_checked(HWND h) {
@@ -1268,6 +1323,7 @@ static void center_window(HWND hwnd) {
 static void tip_hide(void) {
   if (g_tip_hwnd && IsWindowVisible(g_tip_hwnd)) ShowWindow(g_tip_hwnd, SW_HIDE);
   g_tip_owner = NULL;
+  g_tip_badge = FALSE;
 }
 
 static const wchar_t *tip_lookup(HWND tool) {
@@ -2100,6 +2156,7 @@ static void paint(HDC dc, RECT client) {
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
   if (badge_w < S(46)) badge_w = S(46);
   RECT badge = { badge_x, badge_y, badge_x + badge_w, badge_y + badge_h };
+  A.rc_badge = badge;
   fill_rect(dc, badge, tone_brush(A.state_tone));
   flat_frame(dc, badge, tone_color(A.state_tone));
   RECT bdot = { badge.left + S(8), badge.top + (badge_h - S(6)) / 2,
@@ -4839,6 +4896,252 @@ static void open_options_popup(void) {
   InvalidateRect(options_popup, NULL, TRUE);
 }
 
+/* ---------- about / shortcuts popup ---------- */
+static int about_state_kind(void) {
+  if (A.update_ready) return 4;
+  if (A.update_checking) return 1;
+  return A.update_state;
+}
+
+static void about_status_text(wchar_t *buf, int cch) {
+  switch (about_state_kind()) {
+    case 1: StringCchCopyW(buf, cch, L"Checking for updates..."); break;
+    case 2: StringCchCopyW(buf, cch, L"Blurt is up to date."); break;
+    case 3: StringCchCopyW(buf, cch, L"Could not check for updates."); break;
+    case 4: StringCchCopyW(buf, cch,
+                L"Update downloaded. It installs when no run is active."); break;
+    default: StringCchCopyW(buf, cch, L"Check now for a newer release."); break;
+  }
+}
+
+static COLORREF about_status_color(void) {
+  switch (about_state_kind()) {
+    case 1: return CLR_ACCENT;
+    case 2: return CLR_MUTED;
+    case 3: return CLR_WARN;
+    case 4: return CLR_OK;
+    default: return CLR_FAINT;
+  }
+}
+
+static const wchar_t *about_whats_new(void) {
+  return L"This version card and update check; session message and "
+         L"active-time stats on the status badge.";
+}
+
+static void about_layout(HWND hwnd) {
+  RECT rc;
+  GetClientRect(hwnd, &rc);
+  int pad = S(16);
+  int footer_h = S(46);
+  int footer_y = rc.bottom - footer_h;
+  set_rect(&about_rc_close, rc.right - pad - S(78), footer_y + S(9),
+      rc.right - pad, footer_y + S(37));
+  set_rect(&about_rc_check, about_rc_close.left - S(10) - S(112),
+      footer_y + S(9), about_rc_close.left - S(10), footer_y + S(37));
+}
+
+static void about_paint(HWND hwnd, HDC dc, RECT rc) {
+  about_layout(hwnd);
+  fill_rect(dc, rc, A.b_panel);
+  flat_frame(dc, rc, CLR_BORDER);
+  int pad = S(16);
+
+  RECT title = { pad, S(12), rc.right - pad, S(38) };
+  wchar_t heading[64];
+  StringCchPrintfW(heading, 64, L"Blurt %s", APP_VERSION);
+  draw_str(dc, heading, title, A.f_title, CLR_TEXT,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+  RECT note = { pad, S(42), rc.right - pad, S(62) };
+  wchar_t status[128];
+  about_status_text(status, 128);
+  draw_str(dc, status, note, A.f_sub, about_status_color(),
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+  hline(dc, pad, S(70), rc.right - pad * 2, CLR_BORDER);
+
+  RECT slabel = { pad, S(78), rc.right - pad, S(94) };
+  draw_str(dc, L"SHORTCUTS", slabel, A.f_chip, CLR_MUTED,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+  static const wchar_t *rows[3] = {
+    L"F8  Start          F9  Stop",
+    L"F10  Pause         F11  Resume",
+    L"Ctrl+F  Find       Ctrl+Z / Ctrl+Y  Undo / Redo"
+  };
+  for (int i = 0; i < 3; i++) {
+    RECT r = { pad, S(98 + i * 19), rc.right - pad, S(116 + i * 19) };
+    draw_str(dc, rows[i], r, A.f_body, CLR_TEXT,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  }
+
+  hline(dc, pad, S(162), rc.right - pad * 2, CLR_BORDER);
+  RECT wlabel = { pad, S(170), rc.right - pad, S(186) };
+  wchar_t wtitle[64];
+  StringCchPrintfW(wtitle, 64, L"WHAT'S NEW IN %s", APP_VERSION);
+  draw_str(dc, wtitle, wlabel, A.f_chip, CLR_MUTED,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  RECT body = { pad, S(190), rc.right - pad, S(238) };
+  draw_str(dc, about_whats_new(), body, A.f_sub, CLR_MUTED,
+      DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+  int footer_y = rc.bottom - S(46);
+  hline(dc, pad, footer_y, rc.right - pad * 2, CLR_BORDER);
+  fill_rect(dc, about_rc_check,
+      about_hover == 100 ? A.b_panel2 : A.b_bg);
+  flat_frame(dc, about_rc_check, CLR_BORDER);
+  draw_str(dc, L"Check now", about_rc_check, A.f_button,
+      about_hover == 100 ? CLR_TEXT : CLR_MUTED,
+      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  fill_rect(dc, about_rc_close,
+      about_hover == 101 ? A.b_accent_press : A.b_accent);
+  flat_frame(dc, about_rc_close, CLR_ACCENT);
+  draw_str(dc, L"Done", about_rc_close, A.f_button, CLR_TEXT,
+      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+static LRESULT CALLBACK about_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC dc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      about_paint(hwnd, dc, rc);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_MOUSEMOVE: {
+      POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+      int hover = -1;
+      if (PtInRect(&about_rc_check, pt)) hover = 100;
+      else if (PtInRect(&about_rc_close, pt)) hover = 101;
+      if (hover != about_hover) {
+        about_hover = hover;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      TRACKMOUSEEVENT tme;
+      ZeroMemory(&tme, sizeof(tme));
+      tme.cbSize = sizeof(tme);
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd;
+      TrackMouseEvent(&tme);
+      return 0;
+    }
+    case WM_MOUSELEAVE:
+      if (about_hover != -1) {
+        about_hover = -1;
+        InvalidateRect(hwnd, NULL, FALSE);
+      }
+      return 0;
+    case WM_SETCURSOR:
+      if (LOWORD(lp) == HTCLIENT) {
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        SetCursor(LoadCursorW(NULL,
+            (PtInRect(&about_rc_check, pt) || PtInRect(&about_rc_close, pt))
+                ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+      }
+      break;
+    case WM_LBUTTONUP: {
+      POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+      if (PtInRect(&about_rc_close, pt)) {
+        close_about_popup();
+        return 0;
+      }
+      if (PtInRect(&about_rc_check, pt)) {
+        if (request_update_check()) {
+          A.update_checking = TRUE;
+          A.update_state = 1;
+          set_status(L"Checking for updates...", TONE_BUSY);
+          about_invalidate();
+        }
+        return 0;
+      }
+      return 0;
+    }
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE) {
+        close_about_popup();
+        return 0;
+      }
+      return 0;
+    case WM_ACTIVATE:
+      if (about_ready && LOWORD(wp) == WA_INACTIVE) close_about_popup();
+      return 0;
+    case WM_DESTROY:
+      if (about_popup == hwnd) {
+        about_popup = NULL;
+        about_ready = FALSE;
+      }
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void close_about_popup(void) {
+  HWND h = about_popup;
+  if (!h) return;
+  about_popup = NULL;
+  about_ready = FALSE;
+  DestroyWindow(h);
+  SetFocus(A.text);
+}
+
+static void open_about_popup(void) {
+  if (about_popup) return;
+  close_options_popup();
+  close_unit_popup();
+  close_choice_popup();
+  close_pool_popup();
+  RECT b = A.rc_version;
+  POINT tl = { b.left, b.bottom };
+  ClientToScreen(A.hwnd, &tl);
+  RECT wa;
+  work_area(&wa);
+  int w = S(392);
+  int h = S(310);
+  int x = tl.x - w + (b.right - b.left);
+  int y = tl.y + S(4);
+  if (x + w > wa.right - S(4)) x = wa.right - S(4) - w;
+  if (x < wa.left + S(4)) x = wa.left + S(4);
+  if (y + h > wa.bottom - S(4)) y = tl.y - (b.bottom - b.top) - h - S(6);
+  if (y < wa.top + S(4)) y = wa.top + S(4);
+  about_hover = -1;
+  about_popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+      ABOUT_CLASS, L"", WS_POPUP, x, y, w, h, A.hwnd, NULL,
+      GetModuleHandleW(NULL), NULL);
+  if (!about_popup) return;
+  about_ready = FALSE;
+  ShowWindow(about_popup, SW_SHOW);
+  SetFocus(about_popup);
+  about_ready = TRUE;
+  InvalidateRect(about_popup, NULL, TRUE);
+}
+
+static void toggle_about_popup(void) {
+  if (about_popup) {
+    close_about_popup();
+    return;
+  }
+  open_about_popup();
+  if (request_update_check()) {
+    A.update_checking = TRUE;
+    A.update_state = 1;
+    set_status(L"Checking for updates...", TONE_BUSY);
+    about_invalidate();
+  }
+}
+
+static void about_invalidate(void) {
+  if (about_popup) InvalidateRect(about_popup, NULL, FALSE);
+}
+
 /* ---------- actions ---------- */
 static int read_int(HWND h, int fallback, int lo, int hi) {
   wchar_t buf[32];
@@ -4873,6 +5176,7 @@ static void pause_typing(void) {
   if (!A.running || A.paused || !A.resume) return;
   ResetEvent(A.resume);
   A.paused = TRUE;
+  session_active_commit();
   set_state(L"Paused", TONE_WARN);
   set_run_progress_status(L"Paused", TONE_WARN);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
@@ -4884,6 +5188,7 @@ static void resume_typing(void) {
   SetEvent(A.resume);
   A.paused = FALSE;
   A.focus_paused = FALSE;
+  session_active_begin();
   set_state(L"Running", TONE_OK);
   set_run_progress_status(L"Running", TONE_OK);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
@@ -5108,6 +5413,7 @@ static void start_typing(void) {
   A.paused = FALSE;
   A.finite = !run->infinite;
   A.typed = 0;
+  A.run_sent = 0;
   A.run_pass = 0;
   A.run_line_no = 0;
   A.run_line_total = msg_lines;
@@ -5136,6 +5442,7 @@ static void start_typing(void) {
   InvalidateRect(A.progress, NULL, FALSE);
   if (run->infinite) SetTimer(A.hwnd, 2, 50, NULL);
   SetTimer(A.hwnd, 4, 250, NULL);
+  session_active_begin();
   set_state(L"Running", TONE_OK);
   wchar_t msg[160];
   StringCchPrintfW(msg, 160, L"Typing into the focused window. %s pauses.",
@@ -5147,6 +5454,9 @@ static void finish_run(int passes, int status) {
   ULONGLONG elapsed = GetTickCount64() - A.run_start;
   A.running = FALSE;
   A.paused = FALSE;
+  session_active_commit();
+  InterlockedExchangeAdd(&A.session_msgs, A.run_sent);
+  A.run_sent = 0;
   A.active_line = 0;
   A.run_line_no = 0;
   A.focus_paused = FALSE;
@@ -5935,6 +6245,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
       const wchar_t *text = NULL;
       RECT anchor = { 0, 0, 0, 0 };
+      wchar_t stats[512];
+      BOOL is_badge = FALSE;
       if (PtInRect(&A.rc_options, pt)) {
         text = L"Blurt settings: tray, cues, auto-stop, per-pool profiles";
         anchor = A.rc_options;
@@ -5942,8 +6254,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         text = L"Start Blurt with Windows";
         anchor = A.rc_boot;
       } else if (PtInRect(&A.rc_version, pt)) {
-        text = L"Check for updates";
+        text = L"Version, shortcuts and update check";
         anchor = A.rc_version;
+      } else if (PtInRect(&A.rc_badge, pt)) {
+        session_stats_text(stats, 512);
+        text = stats;
+        anchor = A.rc_badge;
+        is_badge = TRUE;
       }
       if (text) {
         TRACKMOUSEEVENT tme;
@@ -5957,6 +6274,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         ClientToScreen(hwnd, &tl);
         ClientToScreen(hwnd, &br);
         RECT screen = { tl.x, tl.y, br.x, br.y };
+        g_tip_badge = is_badge;
         if (!(g_tip_owner == hwnd && g_tip_hwnd &&
               IsWindowVisible(g_tip_hwnd) && !lstrcmpW(g_tip_text, text)))
           tip_show_at(text, &screen, hwnd);
@@ -5973,7 +6291,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       GetCursorPos(&pt);
       ScreenToClient(hwnd, &pt);
       if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_options, pt) ||
-          PtInRect(&A.rc_boot, pt)) {
+          PtInRect(&A.rc_boot, pt) || PtInRect(&A.rc_badge, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
       }
@@ -5998,8 +6316,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         open_options_popup();
         break;
       }
-      if (PtInRect(&A.rc_version, pt) && request_update_check())
-        set_status(L"Checking for updates...", TONE_BUSY);
+      if (PtInRect(&A.rc_version, pt))
+        toggle_about_popup();
       break;
     }
     case WM_SETFOCUS:
@@ -6061,15 +6379,34 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       finish_run((int)wParam, (int)lParam);
       break;
     case WM_APP_UPDATE:
+      A.update_checking = FALSE;
+      A.update_state = 4;
+      about_invalidate();
       if (!A.running) maybe_apply_update();
       break;
     case WM_APP_UP2DATE:
+      A.update_checking = FALSE;
+      A.update_state = wParam ? 3 : 2;
+      about_invalidate();
       set_status(wParam ? L"Could not check for updates." : L"Blurt is up to date.",
           wParam ? TONE_WARN : TONE_MUTED);
       break;
     case WM_TIMER:
       if (wParam == 1) {
         maybe_apply_update();
+        if (g_tip_badge && g_tip_owner == A.hwnd && g_tip_hwnd &&
+            IsWindowVisible(g_tip_hwnd)) {
+          wchar_t live[512];
+          session_stats_text(live, 512);
+          if (lstrcmpW(live, g_tip_text) != 0) {
+            POINT tl = { A.rc_badge.left, A.rc_badge.top };
+            POINT br = { A.rc_badge.right, A.rc_badge.bottom };
+            ClientToScreen(A.hwnd, &tl);
+            ClientToScreen(A.hwnd, &br);
+            RECT screen = { tl.x, tl.y, br.x, br.y };
+            tip_show_at(live, &screen, A.hwnd);
+          }
+        }
         if (pool_dirty) pools_save();
         if (cleanup_ticks > 0) {
           if (cleanup_update_files()) cleanup_ticks = 0;
@@ -6127,6 +6464,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       close_pool_popup();
       close_choice_popup();
       close_options_popup();
+      close_about_popup();
       if (A.tray_added) {
         NOTIFYICONDATAW nid;
         ZeroMemory(&nid, sizeof(nid));
@@ -6266,6 +6604,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   options.hCursor = LoadCursorW(NULL, IDC_ARROW);
   options.lpszClassName = OPTIONS_CLASS;
   RegisterClassExW(&options);
+
+  WNDCLASSEXW about;
+  ZeroMemory(&about, sizeof(about));
+  about.cbSize = sizeof(about);
+  about.style = CS_DROPSHADOW;
+  about.lpfnWndProc = about_proc;
+  about.hInstance = inst;
+  about.hCursor = LoadCursorW(NULL, IDC_ARROW);
+  about.lpszClassName = ABOUT_CLASS;
+  RegisterClassExW(&about);
 
   WNDCLASSEXW tip;
   ZeroMemory(&tip, sizeof(tip));
