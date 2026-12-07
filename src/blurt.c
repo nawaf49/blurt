@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.6.1"
+#define APP_VERSION    L"v1.6.2"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -4925,8 +4925,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"This version card and update check; session message and "
-         L"active-time stats on the status badge.";
+  return L"About card with shortcuts and update check, plus session "
+         L"message/active-time stats on the status badge.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -5060,6 +5060,8 @@ static LRESULT CALLBACK about_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           A.update_state = 1;
           set_status(L"Checking for updates...", TONE_BUSY);
           about_invalidate();
+        } else if (!A.update_checking && !A.update_ready) {
+          set_status(L"Update check already requested. Try again shortly.", TONE_MUTED);
         }
         return 0;
       }
@@ -5135,6 +5137,8 @@ static void toggle_about_popup(void) {
     A.update_state = 1;
     set_status(L"Checking for updates...", TONE_BUSY);
     about_invalidate();
+  } else if (!A.update_checking && !A.update_ready) {
+    set_status(L"Update check already requested. Try again shortly.", TONE_MUTED);
   }
 }
 
