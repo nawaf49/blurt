@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.7.0"
+#define APP_VERSION    L"v1.8.0"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -53,7 +53,7 @@ enum {
   ID_TEXT = 100, ID_PASTE, ID_COPY, ID_CLEAR, ID_LOOPS, ID_SECONDS,
   ID_INF, ID_EXPORT, ID_IMPORT, ID_PROGRESS, ID_UNIT, ID_GUTTER,
   ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME, ID_POOL,
-  ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_DRY, ID_FOCUS,
+  ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_FOCUS,
   ID_CLICKS,
   ID_FIND = 200, ID_FIND_PREV, ID_FIND_NEXT, ID_FIND_CLOSE,
   ID_OPT_MINUTES = 210, ID_OPT_MESSAGES
@@ -61,7 +61,7 @@ enum {
 
 #define HIST_MAX 40
 #define PROFILES_VERSION L"BLURTPROFILES1"
-#define OPTION_ROWS 8
+#define OPTION_ROWS 7
 #define CLICK_MAX 32
 #define CLICK_ROWS 7
 
@@ -107,7 +107,7 @@ typedef struct {
   HWND hwnd, text, gutter, edit_loops, edit_seconds, chk_inf;
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import, btn_pool;
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
-  HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_dry, chk_focus;
+  HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_focus;
   HWND btn_clicks;
   HWND find_edit, find_prev, find_next, find_close;
   HWND unit, unit_popup, order_popup, progress;
@@ -117,7 +117,7 @@ typedef struct {
       b_busy_soft;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
-  RECT rc_dry, rc_focus, rc_clicks;
+  RECT rc_focus, rc_clicks;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
@@ -138,16 +138,13 @@ typedef struct {
   int order_index, order_hover;
   BOOL order_popup_ready;
   BOOL paste_mode, jitter, shift_enter, autostart;
-  BOOL dry_run, find_open, applying_profile;
+  BOOL find_open, applying_profile;
   BOOL focus_lock, focus_paused;
   BOOL click_active;
   DWORD focus_pid;
-  BOOL tray, cue_sound, cue_flash, cue_notify;
+  BOOL tray, cue_sound, cue_flash;
   BOOL autostop_on, perpool;
   int autostop_mins, autostop_msgs;
-  BOOL dry_active;
-  wchar_t **dry_lines;
-  int dry_count, dry_index;
   wchar_t *hist[HIST_MAX], *redo[HIST_MAX], *hist_last;
   int hist_n, redo_n;
   BOOL hist_suspend;
@@ -292,9 +289,6 @@ static void layout(void);
 static void tray_sync(void);
 static void tray_balloon(const wchar_t *title, const wchar_t *text, int kind);
 static void cue_event(int kind, const wchar_t *title, const wchar_t *text);
-static void stop_dry_run(const wchar_t *why);
-static void dry_run_start(void);
-static void dry_run_tick(void);
 static void run_guard_tick(void);
 static void history_reset(void);
 static void history_capture(void);
@@ -1163,7 +1157,6 @@ static BOOL is_checked(HWND h) {
   if (id == ID_INF) return A.inf_opt;
   if (id == ID_JITTER) return A.jitter;
   if (id == ID_SHIFT_ENTER) return A.shift_enter;
-  if (id == ID_DRY) return A.dry_run;
   if (id == ID_FOCUS) return A.focus_lock;
   return FALSE;
 }
@@ -1198,7 +1191,6 @@ static void refresh_run_options(void) {
   }
   if (A.chk_jitter) InvalidateRect(A.chk_jitter, NULL, TRUE);
   if (A.chk_shift) InvalidateRect(A.chk_shift, NULL, TRUE);
-  if (A.chk_dry) InvalidateRect(A.chk_dry, NULL, TRUE);
   if (A.chk_focus) InvalidateRect(A.chk_focus, NULL, TRUE);
   refresh_click_label();
 }
@@ -1373,7 +1365,6 @@ static void apply_fonts(void) {
   SendMessageW(A.btn_typing, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.chk_jitter, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_shift, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-  SendMessageW(A.chk_dry, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_focus, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_clicks, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   if (A.find_edit) SendMessageW(A.find_edit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
@@ -1592,7 +1583,6 @@ static void create_tips(void) {
   tip_register(A.btn_typing, L"Type simulated keystrokes, or paste each line from the clipboard");
   tip_register(A.chk_jitter, L"Randomize each pass delay between 0 and the Delay value");
   tip_register(A.chk_shift, L"Finish each line with Shift+Enter instead of Enter");
-  tip_register(A.chk_dry, L"Preview the sequence in the activity banner without typing or pasting");
   tip_register(A.chk_focus, L"Pause automatically when the focus leaves the window a run started in");
   tip_register(A.btn_clicks, L"Run an ordered list of coordinate clicks before typing starts");
   tip_register(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
@@ -1634,8 +1624,6 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_JITTER, inst, NULL);
   A.chk_shift = CreateWindowExW(0, L"BUTTON", L"Shift+Enter", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_SHIFT_ENTER, inst, NULL);
-  A.chk_dry = CreateWindowExW(0, L"BUTTON", L"Dry Run", style,
-      0, 0, 10, 10, hwnd, (HMENU)ID_DRY, inst, NULL);
   A.chk_focus = CreateWindowExW(0, L"BUTTON", L"Focus Lock", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_FOCUS, inst, NULL);
   A.btn_clicks = CreateWindowExW(0, L"BUTTON", L"Click steps", style,
@@ -1776,13 +1764,13 @@ static void layout(void) {
   type_w += S(40);
   int jit_w = text_w(mdc, A.f_sub, L"Jitter") + S(34);
   int shift_w = text_w(mdc, A.f_sub, L"Shift+Enter") + S(34);
-  int dry_w = text_w(mdc, A.f_sub, L"Dry Run") + S(34);
+  int settings_w = text_w(mdc, A.f_sub, L"Settings") + S(44);
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
   int click_w = text_w(mdc, A.f_sub, L"Clicks: 10") + S(46);
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
-  int row3_w = dry_w + focus_w + click_w + gap2 * 2;
+  int row3_w = settings_w + focus_w + click_w + gap2 * 2;
   int run_w = A.compact ? S(262) : S(320);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
   if (run_w < run_needed) run_w = run_needed;
@@ -1907,14 +1895,12 @@ static void layout(void) {
       A.rc_shift.right - A.rc_shift.left, A.rc_shift.bottom - A.rc_shift.top, TRUE);
 
   int ry2 = ry + field_h + row_gap;
-  set_rect(&A.rc_dry, A.rc_msg.left, ry2,
-      A.rc_msg.left + dry_w, ry2 + field_h);
-  set_rect(&A.rc_focus, A.rc_dry.right + gap2, ry2,
-      A.rc_dry.right + gap2 + focus_w, ry2 + field_h);
+  set_rect(&A.rc_options, A.rc_msg.left, ry2,
+      A.rc_msg.left + settings_w, ry2 + field_h);
+  set_rect(&A.rc_focus, A.rc_options.right + gap2, ry2,
+      A.rc_options.right + gap2 + focus_w, ry2 + field_h);
   set_rect(&A.rc_clicks, A.rc_focus.right + gap2, ry2,
       A.rc_focus.right + gap2 + click_w, ry2 + field_h);
-  MoveWindow(A.chk_dry, A.rc_dry.left, A.rc_dry.top,
-      A.rc_dry.right - A.rc_dry.left, A.rc_dry.bottom - A.rc_dry.top, TRUE);
   MoveWindow(A.chk_focus, A.rc_focus.left, A.rc_focus.top,
       A.rc_focus.right - A.rc_focus.left, A.rc_focus.bottom - A.rc_focus.top, TRUE);
   MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
@@ -2222,6 +2208,18 @@ static void draw_gear(HDC dc, RECT r, BOOL on) {
   DeleteObject(pen);
 }
 
+/* The settings entry lives in the RUN section, next to Focus Lock and
+   Click steps, so run options and Blurt-wide options share one place. */
+static void draw_settings_button(HDC dc, RECT r, BOOL on) {
+  fill_rect(dc, r, on ? A.b_accent_soft : A.b_panel2);
+  flat_frame(dc, r, on ? CLR_ACCENT : CLR_BORDER);
+  RECT gr = { r.left + S(7), r.top, r.left + S(30), r.bottom };
+  draw_gear(dc, gr, on);
+  RECT tr = { gr.right - S(4), r.top, r.right - S(8), r.bottom };
+  draw_str(dc, L"Settings", tr, A.f_sub, on ? CLR_TEXT : CLR_MUTED,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
 /* A power symbol drawn with a geometric pen: an open ring plus a rounded
    stem, so it stays smooth and even at every DPI. */
 static void draw_boot(HDC dc, RECT r, BOOL on) {
@@ -2269,16 +2267,13 @@ static void paint(HDC dc, RECT client) {
   set_rect(&A.rc_boot, ver.left - S(12) - icon_w, A.rc_header.top,
       ver.left - S(12), A.rc_header.bottom);
   draw_boot(dc, A.rc_boot, A.autostart);
-  set_rect(&A.rc_options, A.rc_boot.left - S(4) - icon_w, A.rc_header.top,
-      A.rc_boot.left - S(4), A.rc_header.bottom);
-  draw_gear(dc, A.rc_options, options_popup != NULL);
 
   int title_w = text_w(dc, A.f_title, APP_NAME);
   int badge_h = A.compact ? S(18) : S(20);
   int badge_w = text_w(dc, A.f_chip, A.state) + S(27);
   int badge_x = A.rc_header.left + title_w + S(10);
   int badge_y = (A.rc_header.top + A.rc_header.bottom - badge_h) / 2;
-  int badge_limit = A.rc_options.left - S(12);
+  int badge_limit = A.rc_boot.left - S(12);
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
   if (badge_w < S(46)) badge_w = S(46);
   RECT badge = { badge_x, badge_y, badge_x + badge_w, badge_y + badge_h };
@@ -2324,6 +2319,7 @@ static void paint(HDC dc, RECT client) {
   RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
                  A.rc_msg.top + S(2) + gl };
   draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  draw_settings_button(dc, A.rc_options, options_popup != NULL);
   group.left = A.rc_hot.left;
   group.right = A.rc_hot.right;
   group.top = A.rc_hot.top + S(2);
@@ -2501,7 +2497,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_INF || d->CtlID == ID_JITTER ||
-      d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_DRY || d->CtlID == ID_FOCUS) {
+      d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_FOCUS) {
     fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
     int box = S(14);
     RECT b = { d->rcItem.left + S(1),
@@ -4148,13 +4144,11 @@ static void load_settings(void) {
   A.paste_mode = GetPrivateProfileIntW(L"ui", L"paste", 0, ini) != 0;
   A.jitter = GetPrivateProfileIntW(L"ui", L"jitter", 0, ini) != 0;
   A.shift_enter = GetPrivateProfileIntW(L"ui", L"shift_enter", 0, ini) != 0;
-  A.dry_run = GetPrivateProfileIntW(L"ui", L"dry_run", 0, ini) != 0;
   A.focus_lock = GetPrivateProfileIntW(L"ui", L"focus_lock", 0, ini) != 0;
   click_settings_load(ini);
   A.tray = GetPrivateProfileIntW(L"ui", L"tray", 0, ini) != 0;
   A.cue_sound = GetPrivateProfileIntW(L"ui", L"cue_sound", 0, ini) != 0;
   A.cue_flash = GetPrivateProfileIntW(L"ui", L"cue_flash", 0, ini) != 0;
-  A.cue_notify = GetPrivateProfileIntW(L"ui", L"cue_notify", 0, ini) != 0;
   A.autostop_on = GetPrivateProfileIntW(L"ui", L"autostop_on", 0, ini) != 0;
   A.autostop_mins = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_mins", 0, ini), 0, 100000);
   A.autostop_msgs = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_msgs", 0, ini), 0, 100000000);
@@ -4225,12 +4219,10 @@ static void save_settings(void) {
   WritePrivateProfileStringW(L"ui", L"paste", A.paste_mode ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"jitter", A.jitter ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"shift_enter", A.shift_enter ? L"1" : L"0", ini);
-  WritePrivateProfileStringW(L"ui", L"dry_run", A.dry_run ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"focus_lock", A.focus_lock ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"tray", A.tray ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"cue_sound", A.cue_sound ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"cue_flash", A.cue_flash ? L"1" : L"0", ini);
-  WritePrivateProfileStringW(L"ui", L"cue_notify", A.cue_notify ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"autostop_on", A.autostop_on ? L"1" : L"0", ini);
   StringCchPrintfW(buf, 128, L"%d", A.autostop_mins);
   WritePrivateProfileStringW(L"ui", L"autostop_mins", buf, ini);
@@ -4596,7 +4588,7 @@ static void open_choice_popup(int kind, HWND anchor) {
 /* ---------- tray, cues and options ---------- */
 static void tray_sync(void) {
   if (!A.hwnd) return;
-  BOOL want = A.tray || A.cue_notify;
+  BOOL want = TRUE;  /* notifications are always on, so the icon stays */
   NOTIFYICONDATAW nid;
   ZeroMemory(&nid, sizeof(nid));
   nid.cbSize = sizeof(nid);
@@ -4643,7 +4635,7 @@ static void cue_event(int kind, const wchar_t *title, const wchar_t *text) {
     fi.dwTimeout = 0;
     FlashWindowEx(&fi);
   }
-  if (A.cue_notify) tray_balloon(title, text, kind);
+  tray_balloon(title, text, kind);
 }
 
 static void tray_show_window(void) {
@@ -4717,9 +4709,8 @@ static BOOL option_checked(int row) {
     case 0: return A.tray;
     case 1: return A.cue_sound;
     case 2: return A.cue_flash;
-    case 3: return A.cue_notify;
-    case 4: return A.autostop_on;
-    case 7: return A.perpool;
+    case 3: return A.autostop_on;
+    case 6: return A.perpool;
   }
   return FALSE;
 }
@@ -4729,11 +4720,10 @@ static const wchar_t *option_label(int row) {
     case 0: return L"Minimize and close to the system tray";
     case 1: return L"Subtle chime on finish or pause";
     case 2: return L"Flash the taskbar button";
-    case 3: return L"Show a Windows notification";
-    case 4: return L"Stop automatically";
-    case 5: return L"After";
-    case 6: return L"Or after";
-    case 7: return L"Remember settings for each Message Pool";
+    case 3: return L"Stop automatically";
+    case 4: return L"After";
+    case 5: return L"Or after";
+    case 6: return L"Remember settings for each Message Pool";
   }
   return L"";
 }
@@ -4752,12 +4742,12 @@ static void options_layout(HWND hwnd) {
   int footer_y = rc.bottom - footer_h;
   set_rect(&options_rc_close, rc.right - pad - S(76), footer_y + S(9),
       rc.right - pad, footer_y + S(37));
-  set_rect(&options_rc_minutes, options_row_rc[5].left + S(118),
+  set_rect(&options_rc_minutes, options_row_rc[4].left + S(118),
+      options_row_rc[4].top + S(3), options_row_rc[4].left + S(176),
+      options_row_rc[4].bottom - S(3));
+  set_rect(&options_rc_messages, options_row_rc[5].left + S(118),
       options_row_rc[5].top + S(3), options_row_rc[5].left + S(176),
       options_row_rc[5].bottom - S(3));
-  set_rect(&options_rc_messages, options_row_rc[6].left + S(118),
-      options_row_rc[6].top + S(3), options_row_rc[6].left + S(176),
-      options_row_rc[6].bottom - S(3));
   if (opt_minutes)
     MoveWindow(opt_minutes, options_rc_minutes.left, options_rc_minutes.top,
         options_rc_minutes.right - options_rc_minutes.left,
@@ -4801,18 +4791,12 @@ static void options_toggle(int row) {
                              : L"Taskbar flash is off.", TONE_MUTED);
       break;
     case 3:
-      A.cue_notify = !A.cue_notify;
-      tray_sync();
-      set_status(A.cue_notify ? L"Windows notifications are on."
-                              : L"Windows notifications are off.", TONE_MUTED);
-      break;
-    case 4:
       A.autostop_on = !A.autostop_on;
       set_status(A.autostop_on
           ? L"Auto-stop is on. Zero means that limit is ignored."
           : L"Auto-stop is off.", TONE_MUTED);
       break;
-    case 7:
+    case 6:
       A.perpool = !A.perpool;
       if (A.perpool) {
         for (int i = 0; i < g_pool_count; i++) {
@@ -4840,7 +4824,7 @@ static void options_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   for (int i = 0; i < OPTION_ROWS; i++) {
     RECT row = options_row_rc[i];
-    BOOL toggle = i != 5 && i != 6;
+    BOOL toggle = i != 4 && i != 5;
     if (toggle && options_hover == i) fill_rect(dc, row, A.b_panel2);
     if (!toggle) continue;
     int box = S(14);
@@ -4864,7 +4848,7 @@ static void options_paint(HWND hwnd, HDC dc, RECT rc) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 
-  RECT mrow = options_row_rc[5];
+  RECT mrow = options_row_rc[4];
   RECT mlabel = { mrow.left + pad, mrow.top, options_rc_minutes.left - S(8),
                   mrow.bottom };
   draw_str(dc, L"Stop after", mlabel, A.f_body, CLR_MUTED,
@@ -4873,7 +4857,7 @@ static void options_paint(HWND hwnd, HDC dc, RECT rc) {
                    mrow.right - pad, mrow.bottom };
   draw_str(dc, L"minutes", msuffix, A.f_sub, CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT mrow2 = options_row_rc[6];
+  RECT mrow2 = options_row_rc[5];
   RECT mlabel2 = { mrow2.left + pad, mrow2.top, options_rc_messages.left - S(8),
                    mrow2.bottom };
   draw_str(dc, L"Or after", mlabel2, A.f_body, CLR_MUTED,
@@ -4967,7 +4951,7 @@ static LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       if (PtInRect(&options_rc_close, pt)) hover = 100;
       else {
         for (int i = 0; i < OPTION_ROWS; i++) {
-          if (i == 5 || i == 6) continue;
+          if (i == 4 || i == 5) continue;
           if (PtInRect(&options_row_rc[i], pt)) { hover = i; break; }
         }
       }
@@ -4996,7 +4980,7 @@ static LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         ScreenToClient(hwnd, &pt);
         BOOL hand = PtInRect(&options_rc_close, pt);
         for (int i = 0; i < OPTION_ROWS && !hand; i++) {
-          if (i == 5 || i == 6) continue;
+          if (i == 4 || i == 5) continue;
           if (PtInRect(&options_row_rc[i], pt)) hand = TRUE;
         }
         SetCursor(LoadCursorW(NULL, hand ? IDC_HAND : IDC_ARROW));
@@ -5010,7 +4994,7 @@ static LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         return 0;
       }
       for (int i = 0; i < OPTION_ROWS; i++) {
-        if (i == 5 || i == 6) continue;
+        if (i == 4 || i == 5) continue;
         if (PtInRect(&options_row_rc[i], pt)) {
           options_toggle(i);
           InvalidateRect(hwnd, NULL, FALSE);
@@ -5114,8 +5098,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Coordinate click steps: record a pointer position with F8, then "
-         L"replay an ordered click list before typing starts.";
+  return L"Settings now live in the RUN panel, Dry Run is gone, and Windows "
+         L"notifications are always on so you never miss a finish or pause.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6099,10 +6083,6 @@ static BOOL is_our_window(HWND h) {
 }
 
 static void stop_typing(void) {
-  if (A.dry_active) {
-    stop_dry_run(L"[Dry Run] Stopped. Nothing was typed.");
-    return;
-  }
   if (!A.running) return;
   A.paused = FALSE;
   A.focus_paused = FALSE;
@@ -6151,108 +6131,6 @@ static int count_message_lines(const wchar_t *s, int len) {
   return count;
 }
 
-/* ---------- dry run ---------- */
-static void dry_lines_free(void) {
-  for (int i = 0; i < A.dry_count; i++) free(A.dry_lines[i]);
-  free(A.dry_lines);
-  A.dry_lines = NULL;
-  A.dry_count = 0;
-  A.dry_index = 0;
-}
-
-static void stop_dry_run(const wchar_t *why) {
-  if (!A.dry_active) return;
-  KillTimer(A.hwnd, 6);
-  A.dry_active = FALSE;
-  dry_lines_free();
-  set_state(L"Idle", TONE_MUTED);
-  set_status(why ? why : L"[Dry Run] Stopped. Nothing was typed.", TONE_MUTED);
-}
-
-static void dry_run_tick(void) {
-  if (!A.dry_active) { KillTimer(A.hwnd, 6); return; }
-  if (A.dry_index >= A.dry_count) {
-    stop_dry_run(L"[Dry Run] Complete. Nothing was typed.");
-    return;
-  }
-  wchar_t shown[128];
-  const wchar_t *line = A.dry_lines[A.dry_index];
-  int n = (int)wcslen(line);
-  if (n > 90) {
-    memcpy(shown, line, 90 * sizeof(wchar_t));
-    StringCchCopyW(shown + 90, 8, L"...");
-  } else {
-    StringCchCopyW(shown, 128, line);
-  }
-  wchar_t msg[300];
-  StringCchPrintfW(msg, 300, L"[Dry Run] Would send: \"%s\"", shown);
-  set_status(msg, TONE_BUSY);
-  A.dry_index++;
-}
-
-static void dry_run_start(void) {
-  if (A.dry_active) {
-    set_status(L"A dry run is already active.", TONE_MUTED);
-    return;
-  }
-  if (A.running) {
-    set_status(L"A run is already active.", TONE_MUTED);
-    return;
-  }
-  int len = GetWindowTextLengthW(A.text);
-  wchar_t *raw = len > 0 ? malloc(((size_t)len + 1) * sizeof(wchar_t)) : NULL;
-  if (!raw) {
-    set_status(L"Add some text first.", TONE_WARN);
-    return;
-  }
-  GetWindowTextW(A.text, raw, len + 1);
-
-  int cap = 16, count = 0;
-  wchar_t **lines = malloc((size_t)cap * sizeof(wchar_t *));
-  if (!lines) { free(raw); return; }
-  int ls = 0;
-  for (int i = 0; i <= len; i++) {
-    if (i == len || raw[i] == L'\n') {
-      int le = i;
-      while (le > ls && raw[le - 1] == L'\r') le--;
-      BOOL blank = TRUE;
-      for (int j = ls; j < le; j++) {
-        if (!iswspace(raw[j])) { blank = FALSE; break; }
-      }
-      if (!blank) {
-        if (count >= cap) {
-          int ncap = cap * 2;
-          wchar_t **grown = realloc(lines, (size_t)ncap * sizeof(wchar_t *));
-          if (!grown) break;
-          lines = grown;
-          cap = ncap;
-        }
-        int n = le - ls;
-        wchar_t *copy = malloc(((size_t)n + 1) * sizeof(wchar_t));
-        if (!copy) break;
-        memcpy(copy, raw + ls, (size_t)n * sizeof(wchar_t));
-        copy[n] = 0;
-        lines[count++] = copy;
-      }
-      ls = i + 1;
-    }
-  }
-  free(raw);
-  if (count == 0) {
-    free(lines);
-    set_status(L"Add some text first.", TONE_WARN);
-    SetFocus(A.text);
-    return;
-  }
-  A.dry_lines = lines;
-  A.dry_count = count;
-  A.dry_index = 0;
-  A.dry_active = TRUE;
-  set_state(L"Dry Run", TONE_BUSY);
-  dry_run_tick();
-  if (A.dry_active) SetTimer(A.hwnd, 6, 700, NULL);
-}
-
 /* ---------- focus lock and auto-stop ---------- */
 static int run_messages_done(void) {
   if (A.run_pass <= 0) return 0;
@@ -6293,10 +6171,6 @@ static void run_guard_tick(void) {
 static void start_typing(void) {
   if (A.running) {
     set_status(L"A run is already active.", TONE_MUTED);
-    return;
-  }
-  if (A.dry_run) {
-    dry_run_start();
     return;
   }
   HWND fg = GetForegroundWindow();
@@ -7052,15 +6926,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
               ? L"Each line now ends with Shift+Enter."
               : L"Each line now ends with Enter.", TONE_MUTED);
           break;
-        case ID_DRY:
-          A.dry_run = !A.dry_run;
-          refresh_run_options();
-          save_settings();
-          set_status(A.dry_run
-              ? L"Dry Run is on: the activity bar previews each line without typing."
-              : L"Dry Run is off: runs type into the focused window.",
-              TONE_MUTED);
-          break;
         case ID_FOCUS:
           A.focus_lock = !A.focus_lock;
           refresh_run_options();
@@ -7200,7 +7065,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       wchar_t stats[512];
       BOOL is_badge = FALSE;
       if (PtInRect(&A.rc_options, pt)) {
-        text = L"Blurt settings: tray, cues, auto-stop, per-pool profiles";
+        text = L"Blurt settings: tray, chime, taskbar flash, auto-stop, per-pool profiles";
         anchor = A.rc_options;
       } else if (PtInRect(&A.rc_boot, pt)) {
         text = L"Start Blurt with Windows";
@@ -7389,8 +7254,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       } else if (wParam == 5) {
         KillTimer(hwnd, 5);
         history_capture();
-      } else if (wParam == 6) {
-        dry_run_tick();
       } else if (wParam == 4) {
         run_guard_tick();
       }
@@ -7406,9 +7269,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_SYSCOMMAND:
       if ((wParam & 0xFFF0) == SC_MINIMIZE && A.tray && !A.quitting) {
         ShowWindow(hwnd, SW_HIDE);
-        if (A.cue_notify)
-          tray_balloon(L"Blurt is still running",
-              L"Use the tray icon to show Blurt again.", 0);
+        tray_balloon(L"Blurt is still running",
+            L"Use the tray icon to show Blurt again.", 0);
         return 0;
       }
       return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -7417,9 +7279,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         save_settings();
         pools_save();
         ShowWindow(hwnd, SW_HIDE);
-        if (A.cue_notify)
-          tray_balloon(L"Blurt is still running",
-              L"Blurt keeps its hotkeys active. Right-click the tray icon to quit.", 0);
+        tray_balloon(L"Blurt is still running",
+            L"Blurt keeps its hotkeys active. Right-click the tray icon to quit.", 0);
         break;
       }
       KillTimer(hwnd, 1);
@@ -7427,8 +7288,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       KillTimer(hwnd, 3);
       KillTimer(hwnd, 4);
       KillTimer(hwnd, 5);
-      KillTimer(hwnd, 6);
-      if (A.dry_active) stop_dry_run(L"[Dry Run] Stopped. Nothing was typed.");
       tip_hide();
       close_unit_popup();
       close_pool_popup();
@@ -7465,7 +7324,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (A.update_stop) CloseHandle(A.update_stop);
       if (A.update_wake) CloseHandle(A.update_wake);
       if (g_tip_hwnd && IsWindow(g_tip_hwnd)) DestroyWindow(g_tip_hwnd);
-      dry_lines_free();
       history_free_all(A.hist, &A.hist_n);
       history_free_all(A.redo, &A.redo_n);
       free(A.update_path);
