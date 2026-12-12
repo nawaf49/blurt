@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.10.0"
+#define APP_VERSION    L"v1.10.1"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -2313,8 +2313,11 @@ static void paint(HDC dc, RECT client) {
                  A.rc_header.bottom };
   A.rc_badge = badge;
   COLORREF state_color = tone_color(A.state_tone);
+  /* Nudge the smaller chip font down so its baseline meets the title's. */
+  RECT state_text = badge;
+  OffsetRect(&state_text, 0, 5);
   SetTextCharacterExtra(dc, S(1));
-  draw_str(dc, state_label, badge, A.f_chip, state_color,
+  draw_str(dc, state_label, state_text, A.f_chip, state_color,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   SetTextCharacterExtra(dc, 0);
 
@@ -4945,7 +4948,7 @@ static COLORREF about_status_color(void) {
 static const wchar_t *about_whats_new(void) {
   return L"Chime and taskbar flash now always fire when a run finishes or "
          L"pauses, every pool automatically remembers all of its RUN "
-         L"settings, and the idle badge is plain tinted text.";
+         L"settings, and the status text lines up with the Blurt title.";
 }
 
 static void about_layout(HWND hwnd) {
