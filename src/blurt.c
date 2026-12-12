@@ -25,13 +25,12 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.8.0"
+#define APP_VERSION    L"v1.9.0"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
 #define POOL_NAME_CLASS  L"BlurtPoolName"
 #define CHOICE_POPUP_CLASS L"BlurtChoicePopup"
-#define OPTIONS_CLASS    L"BlurtOptions"
 #define ABOUT_CLASS      L"BlurtAbout"
 #define CLICKSEQ_CLASS   L"BlurtClickSeq"
 #define TIP_CLASS        L"BlurtTip"
@@ -56,12 +55,12 @@ enum {
   ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_FOCUS,
   ID_CLICKS,
   ID_FIND = 200, ID_FIND_PREV, ID_FIND_NEXT, ID_FIND_CLOSE,
-  ID_OPT_MINUTES = 210, ID_OPT_MESSAGES
+  ID_OPT_TRAY = 210, ID_OPT_CHIME, ID_OPT_FLASH, ID_OPT_AUTOSTOP,
+  ID_OPT_MINUTES, ID_OPT_MESSAGES, ID_OPT_POOLS
 };
 
 #define HIST_MAX 40
 #define PROFILES_VERSION L"BLURTPROFILES1"
-#define OPTION_ROWS 7
 #define CLICK_MAX 32
 #define CLICK_ROWS 7
 
@@ -109,6 +108,8 @@ typedef struct {
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
   HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_focus;
   HWND btn_clicks;
+  HWND chk_tray, chk_chime, chk_flash, chk_autostop, chk_perpool;
+  HWND edit_stop_mins, edit_stop_msgs;
   HWND find_edit, find_prev, find_next, find_close;
   HWND unit, unit_popup, order_popup, progress;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
@@ -118,10 +119,11 @@ typedef struct {
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
   RECT rc_focus, rc_clicks;
+  RECT rc_tray, rc_chime, rc_flash, rc_autostop, rc_stop_mins, rc_stop_msgs, rc_perpool;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
-  RECT rc_progress, rc_status, rc_header, rc_version, rc_boot, rc_options;
+  RECT rc_progress, rc_status, rc_header, rc_version, rc_boot;
   RECT rc_badge;
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
@@ -133,7 +135,7 @@ typedef struct {
   wchar_t hot_start_label[64], hot_stop_label[64];
   wchar_t hot_pause_label[64], hot_resume_label[64];
   int capture, unit_index, unit_hover;
-  BOOL compact, progress_marquee, syncing_loops;
+  BOOL compact, progress_marquee, syncing_loops, syncing_stop;
   int progress_pos;
   int order_index, order_hover;
   BOOL order_popup_ready;
@@ -224,12 +226,6 @@ static wchar_t pool_name_error_msg[96];
 static int pool_name_exclude, pool_name_hover;
 static RECT pool_name_edit_rc, pool_name_ok_rc, pool_name_cancel_rc;
 
-static HWND options_popup, opt_minutes, opt_messages;
-static BOOL options_ready;
-static int options_hover;
-static RECT options_row_rc[OPTION_ROWS], options_rc_minutes, options_rc_messages;
-static RECT options_rc_close;
-
 static HWND about_popup;
 static BOOL about_ready;
 static int about_hover;
@@ -273,8 +269,6 @@ static void close_pool_popup(void);
 static void save_settings(void);
 static void close_choice_popup(void);
 static void close_unit_popup(void);
-static void close_options_popup(void);
-static void open_options_popup(void);
 static void options_commit(void);
 static void close_about_popup(void);
 static void open_about_popup(void);
@@ -372,14 +366,6 @@ static COLORREF tone_color(int tone) {
   if (tone == TONE_ERROR) return CLR_DANGER;
   if (tone == TONE_BUSY) return CLR_ACCENT;
   return CLR_MUTED;
-}
-
-static HBRUSH tone_brush(int tone) {
-  if (tone == TONE_OK) return A.b_ok_soft;
-  if (tone == TONE_WARN) return A.b_warn_soft;
-  if (tone == TONE_ERROR) return A.b_danger_bg;
-  if (tone == TONE_BUSY) return A.b_busy_soft;
-  return A.b_panel;
 }
 
 /* Blend two colors: percent 0 gives a, 100 gives b. */
@@ -1158,6 +1144,11 @@ static BOOL is_checked(HWND h) {
   if (id == ID_JITTER) return A.jitter;
   if (id == ID_SHIFT_ENTER) return A.shift_enter;
   if (id == ID_FOCUS) return A.focus_lock;
+  if (id == ID_OPT_TRAY) return A.tray;
+  if (id == ID_OPT_CHIME) return A.cue_sound;
+  if (id == ID_OPT_FLASH) return A.cue_flash;
+  if (id == ID_OPT_AUTOSTOP) return A.autostop_on;
+  if (id == ID_OPT_POOLS) return A.perpool;
   return FALSE;
 }
 
@@ -1192,6 +1183,13 @@ static void refresh_run_options(void) {
   if (A.chk_jitter) InvalidateRect(A.chk_jitter, NULL, TRUE);
   if (A.chk_shift) InvalidateRect(A.chk_shift, NULL, TRUE);
   if (A.chk_focus) InvalidateRect(A.chk_focus, NULL, TRUE);
+  if (A.chk_tray) InvalidateRect(A.chk_tray, NULL, TRUE);
+  if (A.chk_chime) InvalidateRect(A.chk_chime, NULL, TRUE);
+  if (A.chk_flash) InvalidateRect(A.chk_flash, NULL, TRUE);
+  if (A.chk_autostop) InvalidateRect(A.chk_autostop, NULL, TRUE);
+  if (A.chk_perpool) InvalidateRect(A.chk_perpool, NULL, TRUE);
+  if (A.edit_stop_mins) EnableWindow(A.edit_stop_mins, A.autostop_on);
+  if (A.edit_stop_msgs) EnableWindow(A.edit_stop_msgs, A.autostop_on);
   refresh_click_label();
 }
 
@@ -1367,6 +1365,13 @@ static void apply_fonts(void) {
   SendMessageW(A.chk_shift, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_focus, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_clicks, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_tray, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_chime, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_flash, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_perpool, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_autostop, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.edit_stop_mins, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.edit_stop_msgs, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   if (A.find_edit) SendMessageW(A.find_edit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.find_prev, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.find_next, WM_SETFONT, (WPARAM)A.f_button, TRUE);
@@ -1585,6 +1590,13 @@ static void create_tips(void) {
   tip_register(A.chk_shift, L"Finish each line with Shift+Enter instead of Enter");
   tip_register(A.chk_focus, L"Pause automatically when the focus leaves the window a run started in");
   tip_register(A.btn_clicks, L"Run an ordered list of coordinate clicks before typing starts");
+  tip_register(A.chk_tray, L"Hide to the system tray when minimized or closed, keeping hotkeys active");
+  tip_register(A.chk_chime, L"Play a subtle chime when a run finishes or pauses");
+  tip_register(A.chk_flash, L"Flash the taskbar button when a run finishes or pauses");
+  tip_register(A.chk_perpool, L"Remember Loops, Delay, Order, Typing Mode and Jitter for each Message Pool");
+  tip_register(A.chk_autostop, L"Stop a run automatically after a set number of minutes or messages");
+  tip_register(A.edit_stop_mins, L"Auto-stop after this many minutes; 0 ignores the time limit");
+  tip_register(A.edit_stop_msgs, L"Auto-stop after this many messages; 0 ignores the message limit");
   tip_register(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
 }
 
@@ -1628,6 +1640,25 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_FOCUS, inst, NULL);
   A.btn_clicks = CreateWindowExW(0, L"BUTTON", L"Click steps", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_CLICKS, inst, NULL);
+
+  A.chk_tray = CreateWindowExW(0, L"BUTTON", L"Tray", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_TRAY, inst, NULL);
+  A.chk_chime = CreateWindowExW(0, L"BUTTON", L"Chime", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_CHIME, inst, NULL);
+  A.chk_flash = CreateWindowExW(0, L"BUTTON", L"Flash", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_FLASH, inst, NULL);
+  A.chk_perpool = CreateWindowExW(0, L"BUTTON", L"Pool profiles", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_POOLS, inst, NULL);
+  A.chk_autostop = CreateWindowExW(0, L"BUTTON", L"Auto-stop", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_AUTOSTOP, inst, NULL);
+  A.edit_stop_mins = CreateWindowExW(0, L"EDIT", L"0",
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MINUTES, inst, NULL);
+  A.edit_stop_msgs = CreateWindowExW(0, L"EDIT", L"0",
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MESSAGES, inst, NULL);
+  SetWindowTheme(A.edit_stop_mins, L"DarkMode_Explorer", NULL);
+  SetWindowTheme(A.edit_stop_msgs, L"DarkMode_Explorer", NULL);
 
   A.btn_export = CreateWindowExW(0, L"BUTTON", L"Export", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_EXPORT, inst, NULL);
@@ -1696,6 +1727,27 @@ static void layout(void) {
   RECT rc;
   GetClientRect(A.hwnd, &rc);
   int W = rc.right, H = rc.bottom;
+  /* The RUN card needs a minimum of room to stay legible and to keep clear of
+     the editor, so never lay out an undersized client area. */
+  if (A.hwnd) {
+    RECT wa, wr0;
+    work_area(&wa);
+    GetWindowRect(A.hwnd, &wr0);
+    int frame_w = (wr0.right - wr0.left) - W;
+    int frame_h = (wr0.bottom - wr0.top) - H;
+    int min_w = S(720), min_h = S(520);
+    int max_w = (wa.right - wa.left) - frame_w;
+    int max_h = (wa.bottom - wa.top) - frame_h;
+    if (min_w > max_w) min_w = max_w;
+    if (min_h > max_h) min_h = max_h;
+    if (W < min_w || H < min_h) {
+      SetWindowPos(A.hwnd, NULL, 0, 0,
+          frame_w + (W < min_w ? min_w : W),
+          frame_h + (H < min_h ? min_h : H),
+          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      return;
+    }
+  }
   A.compact = H < S(520);
   int m = A.compact ? S(12) : S(16);
   int gap = A.compact ? S(10) : S(14);
@@ -1764,28 +1816,42 @@ static void layout(void) {
   type_w += S(40);
   int jit_w = text_w(mdc, A.f_sub, L"Jitter") + S(34);
   int shift_w = text_w(mdc, A.f_sub, L"Shift+Enter") + S(34);
-  int settings_w = text_w(mdc, A.f_sub, L"Settings") + S(44);
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
   int click_w = text_w(mdc, A.f_sub, L"Clicks: 10") + S(46);
+  int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
+  int chime_w = text_w(mdc, A.f_sub, L"Chime") + S(34);
+  int flash_w = text_w(mdc, A.f_sub, L"Flash") + S(34);
+  int pool_w = text_w(mdc, A.f_sub, L"Pool profiles") + S(34);
+  int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(34);
+  int after_w = text_w(mdc, A.f_sub, L"after");
+  int min_w = text_w(mdc, A.f_sub, L"min");
+  int msgs_w = text_w(mdc, A.f_sub, L"msgs");
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
+  int stop_mins_w = S(46);
+  int stop_msgs_w = S(50);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
-  int row3_w = settings_w + focus_w + click_w + gap2 * 2;
+  int row3_w = focus_w + click_w + gap2;
+  int row4_w = tray_w + chime_w + flash_w + pool_w + gap2 * 3;
+  int row5_w = auto_w + S(8) + after_w + S(6) + stop_mins_w + S(4) + min_w +
+      S(10) + stop_msgs_w + S(4) + msgs_w;
   int run_w = A.compact ? S(262) : S(320);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
   if (run_w < run_needed) run_w = run_needed;
   if (run_w < row2_w) run_w = row2_w;
   if (run_w < row3_w) run_w = row3_w;
+  if (run_w < row4_w) run_w = row4_w;
+  if (run_w < row5_w) run_w = row5_w;
   int hot_gap = A.compact ? S(8) : S(10);
-  int hot_btn_min = A.compact ? S(76) : S(88);
+  int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
   int hint_h = A.compact ? S(17) : S(18);
   int hint_gap = A.compact ? S(2) : S(4);
   int field_gap = A.compact ? S(12) : S(14);
   int row_gap = A.compact ? S(6) : S(8);
   int group_h = group_label + label_h + field_gap +
-      field_h + row_gap + field_h + row_gap + field_h +
-      hint_gap + hint_h + S(2);
+      field_h + row_gap + field_h + row_gap + field_h + row_gap +
+      field_h + row_gap + field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -1895,16 +1961,48 @@ static void layout(void) {
       A.rc_shift.right - A.rc_shift.left, A.rc_shift.bottom - A.rc_shift.top, TRUE);
 
   int ry2 = ry + field_h + row_gap;
-  set_rect(&A.rc_options, A.rc_msg.left, ry2,
-      A.rc_msg.left + settings_w, ry2 + field_h);
-  set_rect(&A.rc_focus, A.rc_options.right + gap2, ry2,
-      A.rc_options.right + gap2 + focus_w, ry2 + field_h);
+  set_rect(&A.rc_focus, A.rc_msg.left, ry2,
+      A.rc_msg.left + focus_w, ry2 + field_h);
   set_rect(&A.rc_clicks, A.rc_focus.right + gap2, ry2,
       A.rc_focus.right + gap2 + click_w, ry2 + field_h);
   MoveWindow(A.chk_focus, A.rc_focus.left, A.rc_focus.top,
       A.rc_focus.right - A.rc_focus.left, A.rc_focus.bottom - A.rc_focus.top, TRUE);
   MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
       A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
+
+  int ry3 = ry2 + field_h + row_gap;
+  set_rect(&A.rc_tray, A.rc_msg.left, ry3,
+      A.rc_msg.left + tray_w, ry3 + field_h);
+  set_rect(&A.rc_chime, A.rc_tray.right + gap2, ry3,
+      A.rc_tray.right + gap2 + chime_w, ry3 + field_h);
+  set_rect(&A.rc_flash, A.rc_chime.right + gap2, ry3,
+      A.rc_chime.right + gap2 + flash_w, ry3 + field_h);
+  set_rect(&A.rc_perpool, A.rc_flash.right + gap2, ry3,
+      A.rc_flash.right + gap2 + pool_w, ry3 + field_h);
+  MoveWindow(A.chk_tray, A.rc_tray.left, A.rc_tray.top,
+      A.rc_tray.right - A.rc_tray.left, A.rc_tray.bottom - A.rc_tray.top, TRUE);
+  MoveWindow(A.chk_chime, A.rc_chime.left, A.rc_chime.top,
+      A.rc_chime.right - A.rc_chime.left, A.rc_chime.bottom - A.rc_chime.top, TRUE);
+  MoveWindow(A.chk_flash, A.rc_flash.left, A.rc_flash.top,
+      A.rc_flash.right - A.rc_flash.left, A.rc_flash.bottom - A.rc_flash.top, TRUE);
+  MoveWindow(A.chk_perpool, A.rc_perpool.left, A.rc_perpool.top,
+      A.rc_perpool.right - A.rc_perpool.left, A.rc_perpool.bottom - A.rc_perpool.top, TRUE);
+
+  int ry4 = ry3 + field_h + row_gap;
+  set_rect(&A.rc_autostop, A.rc_msg.left, ry4,
+      A.rc_msg.left + auto_w, ry4 + field_h);
+  int mins_x = A.rc_autostop.right + S(8) + after_w + S(6);
+  set_rect(&A.rc_stop_mins, mins_x, ry4, mins_x + stop_mins_w, ry4 + field_h);
+  int msgs_x = A.rc_stop_mins.right + S(4) + min_w + S(10);
+  set_rect(&A.rc_stop_msgs, msgs_x, ry4, msgs_x + stop_msgs_w, ry4 + field_h);
+  MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
+      A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
+  MoveWindow(A.edit_stop_mins, A.rc_stop_mins.left + 1, A.rc_stop_mins.top + 1,
+      A.rc_stop_mins.right - A.rc_stop_mins.left - 2,
+      A.rc_stop_mins.bottom - A.rc_stop_mins.top - 2, TRUE);
+  MoveWindow(A.edit_stop_msgs, A.rc_stop_msgs.left + 1, A.rc_stop_msgs.top + 1,
+      A.rc_stop_msgs.right - A.rc_stop_msgs.left - 2,
+      A.rc_stop_msgs.bottom - A.rc_stop_msgs.top - 2, TRUE);
 
   int hy = A.rc_hot.top + group_label + label_h + field_gap;
   int hot_btn_w = (A.rc_hot.right - A.rc_hot.left - hot_gap * 3) / 4;
@@ -1929,8 +2027,8 @@ static void layout(void) {
       A.rc_hot_resume.right - A.rc_hot_resume.left,
       A.rc_hot_resume.bottom - A.rc_hot_resume.top, TRUE);
 
-  set_rect(&A.rc_msg_hint, A.rc_msg.left, ry2 + field_h + hint_gap,
-      A.rc_msg.right, ry2 + field_h + hint_gap + hint_h);
+  set_rect(&A.rc_msg_hint, A.rc_msg.left, ry4 + field_h + hint_gap,
+      A.rc_msg.right, ry4 + field_h + hint_gap + hint_h);
   int hot_hint_y = A.rc_hot_start.bottom + field_h + row_gap + hint_gap;
   set_rect(&A.rc_hot_hint, A.rc_hot.left, hot_hint_y,
       A.rc_hot.right, hot_hint_y + hint_h);
@@ -2184,42 +2282,6 @@ static HPEN vector_pen(COLORREF color, int width) {
       PS_JOIN_ROUND, (DWORD)width, &lb, 0, NULL);
 }
 
-static void draw_gear(HDC dc, RECT r, BOOL on) {
-  int cx = (r.left + r.right) / 2;
-  int cy = (r.top + r.bottom) / 2;
-  COLORREF c = on ? CLR_ACCENT : CLR_FAINT;
-  int rad = S(5);
-  int tooth = S(8);
-  HPEN pen = vector_pen(c, S(2));
-  HGDIOBJ op = SelectObject(dc, pen);
-  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-  Ellipse(dc, cx - rad, cy - rad, cx + rad, cy + rad);
-  SelectObject(dc, ob);
-  for (int i = 0; i < 8; i++) {
-    double a = i * 3.14159265358979 / 4.0;
-    int x1 = cx + (int)(rad * 1.25 * cos(a));
-    int y1 = cy + (int)(rad * 1.25 * sin(a));
-    int x2 = cx + (int)(tooth * cos(a));
-    int y2 = cy + (int)(tooth * sin(a));
-    MoveToEx(dc, x1, y1, NULL);
-    LineTo(dc, x2, y2);
-  }
-  SelectObject(dc, op);
-  DeleteObject(pen);
-}
-
-/* The settings entry lives in the RUN section, next to Focus Lock and
-   Click steps, so run options and Blurt-wide options share one place. */
-static void draw_settings_button(HDC dc, RECT r, BOOL on) {
-  fill_rect(dc, r, on ? A.b_accent_soft : A.b_panel2);
-  flat_frame(dc, r, on ? CLR_ACCENT : CLR_BORDER);
-  RECT gr = { r.left + S(7), r.top, r.left + S(30), r.bottom };
-  draw_gear(dc, gr, on);
-  RECT tr = { gr.right - S(4), r.top, r.right - S(8), r.bottom };
-  draw_str(dc, L"Settings", tr, A.f_sub, on ? CLR_TEXT : CLR_MUTED,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-}
-
 /* A power symbol drawn with a geometric pen: an open ring plus a rounded
    stem, so it stays smooth and even at every DPI. */
 static void draw_boot(HDC dc, RECT r, BOOL on) {
@@ -2270,7 +2332,7 @@ static void paint(HDC dc, RECT client) {
 
   int title_w = text_w(dc, A.f_title, APP_NAME);
   int badge_h = A.compact ? S(18) : S(20);
-  int badge_w = text_w(dc, A.f_chip, A.state) + S(27);
+  int badge_w = S(16) + text_w(dc, A.f_chip, A.state) + S(6);
   int badge_x = A.rc_header.left + title_w + S(10);
   int badge_y = (A.rc_header.top + A.rc_header.bottom - badge_h) / 2;
   int badge_limit = A.rc_boot.left - S(12);
@@ -2278,14 +2340,12 @@ static void paint(HDC dc, RECT client) {
   if (badge_w < S(46)) badge_w = S(46);
   RECT badge = { badge_x, badge_y, badge_x + badge_w, badge_y + badge_h };
   A.rc_badge = badge;
-  fill_rect(dc, badge, tone_brush(A.state_tone));
-  flat_frame(dc, badge, tone_color(A.state_tone));
-  RECT bdot = { badge.left + S(8), badge.top + (badge_h - S(6)) / 2,
-                badge.left + S(14), badge.top + (badge_h - S(6)) / 2 + S(6) };
+  RECT bdot = { badge.left + S(2), badge.top + (badge_h - S(6)) / 2,
+                badge.left + S(8), badge.top + (badge_h - S(6)) / 2 + S(6) };
   HBRUSH bdot_brush = CreateSolidBrush(tone_color(A.state_tone));
   fill_rect(dc, bdot, bdot_brush);
   DeleteObject(bdot_brush);
-  RECT btext = { badge.left + S(19), badge.top, badge.right - S(7), badge.bottom };
+  RECT btext = { badge.left + S(12), badge.top, badge.right - S(2), badge.bottom };
   draw_str(dc, A.state, btext, A.f_chip, tone_color(A.state_tone),
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -2319,7 +2379,21 @@ static void paint(HDC dc, RECT client) {
   RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
                  A.rc_msg.top + S(2) + gl };
   draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  draw_settings_button(dc, A.rc_options, options_popup != NULL);
+  RECT after = { A.rc_autostop.right + S(8), A.rc_stop_mins.top,
+                 A.rc_stop_mins.left - S(4), A.rc_stop_mins.bottom };
+  draw_str(dc, L"after", after, A.f_sub,
+      A.autostop_on ? CLR_MUTED : CLR_FAINT,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  RECT minl = { A.rc_stop_mins.right + S(4), A.rc_stop_mins.top,
+                A.rc_stop_msgs.left - S(8), A.rc_stop_mins.bottom };
+  draw_str(dc, L"min", minl, A.f_sub,
+      A.autostop_on ? CLR_MUTED : CLR_FAINT,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  RECT msgsl = { A.rc_stop_msgs.right + S(4), A.rc_stop_msgs.top,
+                 A.rc_msg.right, A.rc_stop_msgs.bottom };
+  draw_str(dc, L"msgs", msgsl, A.f_sub,
+      A.autostop_on ? CLR_MUTED : CLR_FAINT,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   group.left = A.rc_hot.left;
   group.right = A.rc_hot.right;
   group.top = A.rc_hot.top + S(2);
@@ -2336,6 +2410,10 @@ static void paint(HDC dc, RECT client) {
   flat_frame(dc, A.rc_loops, CLR_BORDER);
   fill_rect(dc, A.rc_seconds, A.b_bg);
   flat_frame(dc, A.rc_seconds, CLR_BORDER);
+  fill_rect(dc, A.rc_stop_mins, A.autostop_on ? A.b_bg : A.b_panel);
+  flat_frame(dc, A.rc_stop_mins, A.autostop_on ? CLR_BORDER : CLR_FAINT);
+  fill_rect(dc, A.rc_stop_msgs, A.autostop_on ? A.b_bg : A.b_panel);
+  flat_frame(dc, A.rc_stop_msgs, A.autostop_on ? CLR_BORDER : CLR_FAINT);
 
   int hot_label_y = A.rc_hot.top + gl + vo;
   const wchar_t *hot_names[4] = { L"Start", L"Stop", L"Pause", L"Resume" };
@@ -2497,7 +2575,10 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_INF || d->CtlID == ID_JITTER ||
-      d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_FOCUS) {
+      d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_FOCUS ||
+      d->CtlID == ID_OPT_TRAY || d->CtlID == ID_OPT_CHIME ||
+      d->CtlID == ID_OPT_FLASH || d->CtlID == ID_OPT_AUTOSTOP ||
+      d->CtlID == ID_OPT_POOLS) {
     fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
     int box = S(14);
     RECT b = { d->rcItem.left + S(1),
@@ -4153,6 +4234,12 @@ static void load_settings(void) {
   A.autostop_mins = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_mins", 0, ini), 0, 100000);
   A.autostop_msgs = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_msgs", 0, ini), 0, 100000000);
   A.perpool = GetPrivateProfileIntW(L"ui", L"perpool", 0, ini) != 0;
+  A.syncing_stop = TRUE;
+  StringCchPrintfW(buf, 128, L"%d", A.autostop_mins);
+  SetWindowTextW(A.edit_stop_mins, buf);
+  StringCchPrintfW(buf, 128, L"%d", A.autostop_msgs);
+  SetWindowTextW(A.edit_stop_msgs, buf);
+  A.syncing_stop = FALSE;
   A.autostart = autostart_sync();
   refresh_run_options();
 
@@ -4192,6 +4279,8 @@ static void load_settings(void) {
   int w = (int)GetPrivateProfileIntW(L"ui", L"w", 0, ini);
   int h = (int)GetPrivateProfileIntW(L"ui", L"h", 0, ini);
   if (w >= S(460) && h >= S(440)) {
+    if (w < S(720)) w = S(720);
+    if (h < S(520)) h = S(520);
     RECT r = { x, y, x + w, y + h };
     if (MonitorFromRect(&r, MONITOR_DEFAULTTONULL)) {
       SetWindowPos(A.hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -4704,369 +4793,12 @@ static void tray_menu(void) {
   if (cmd) tray_command(cmd);
 }
 
-static BOOL option_checked(int row) {
-  switch (row) {
-    case 0: return A.tray;
-    case 1: return A.cue_sound;
-    case 2: return A.cue_flash;
-    case 3: return A.autostop_on;
-    case 6: return A.perpool;
-  }
-  return FALSE;
-}
-
-static const wchar_t *option_label(int row) {
-  switch (row) {
-    case 0: return L"Minimize and close to the system tray";
-    case 1: return L"Subtle chime on finish or pause";
-    case 2: return L"Flash the taskbar button";
-    case 3: return L"Stop automatically";
-    case 4: return L"After";
-    case 5: return L"Or after";
-    case 6: return L"Remember settings for each Message Pool";
-  }
-  return L"";
-}
-
-static void options_layout(HWND hwnd) {
-  RECT rc;
-  GetClientRect(hwnd, &rc);
-  int pad = S(14);
-  int header_h = S(40);
-  int row_h = S(30);
-  int footer_h = S(46);
-  for (int i = 0; i < OPTION_ROWS; i++) {
-    set_rect(&options_row_rc[i], 1, header_h + i * row_h, rc.right - 1,
-        header_h + (i + 1) * row_h);
-  }
-  int footer_y = rc.bottom - footer_h;
-  set_rect(&options_rc_close, rc.right - pad - S(76), footer_y + S(9),
-      rc.right - pad, footer_y + S(37));
-  set_rect(&options_rc_minutes, options_row_rc[4].left + S(118),
-      options_row_rc[4].top + S(3), options_row_rc[4].left + S(176),
-      options_row_rc[4].bottom - S(3));
-  set_rect(&options_rc_messages, options_row_rc[5].left + S(118),
-      options_row_rc[5].top + S(3), options_row_rc[5].left + S(176),
-      options_row_rc[5].bottom - S(3));
-  if (opt_minutes)
-    MoveWindow(opt_minutes, options_rc_minutes.left, options_rc_minutes.top,
-        options_rc_minutes.right - options_rc_minutes.left,
-        options_rc_minutes.bottom - options_rc_minutes.top, TRUE);
-  if (opt_messages)
-    MoveWindow(opt_messages, options_rc_messages.left, options_rc_messages.top,
-        options_rc_messages.right - options_rc_messages.left,
-        options_rc_messages.bottom - options_rc_messages.top, TRUE);
-}
-
 static void options_commit(void) {
-  if (opt_minutes) {
-    A.autostop_mins = read_int(opt_minutes, 0, 0, 100000);
-    wchar_t buf[16];
-    StringCchPrintfW(buf, 16, L"%d", A.autostop_mins);
-    if (GetWindowTextLengthW(opt_minutes) == 0 ||
-        _wtoi(buf) == A.autostop_mins) {
-      /* keep the field as typed */
-    }
-  }
-  if (opt_messages) A.autostop_msgs = read_int(opt_messages, 0, 0, 100000000);
+  if (A.edit_stop_mins)
+    A.autostop_mins = read_int(A.edit_stop_mins, 0, 0, 100000);
+  if (A.edit_stop_msgs)
+    A.autostop_msgs = read_int(A.edit_stop_msgs, 0, 0, 100000000);
   save_settings();
-}
-
-static void options_toggle(int row) {
-  switch (row) {
-    case 0:
-      A.tray = !A.tray;
-      tray_sync();
-      set_status(A.tray ? L"Blurt will keep running in the system tray."
-                        : L"Blurt no longer uses the system tray.", TONE_MUTED);
-      break;
-    case 1:
-      A.cue_sound = !A.cue_sound;
-      set_status(A.cue_sound ? L"Chime on finish and pause is on."
-                             : L"Chime is off.", TONE_MUTED);
-      break;
-    case 2:
-      A.cue_flash = !A.cue_flash;
-      set_status(A.cue_flash ? L"Taskbar flash on finish and pause is on."
-                             : L"Taskbar flash is off.", TONE_MUTED);
-      break;
-    case 3:
-      A.autostop_on = !A.autostop_on;
-      set_status(A.autostop_on
-          ? L"Auto-stop is on. Zero means that limit is ignored."
-          : L"Auto-stop is off.", TONE_MUTED);
-      break;
-    case 6:
-      A.perpool = !A.perpool;
-      if (A.perpool) {
-        for (int i = 0; i < g_pool_count; i++) {
-          if (!g_pools[i].p_valid) profile_store(&g_pools[i]);
-        }
-        profiles_save();
-      } else {
-        profiles_save();
-      }
-      set_status(A.perpool
-          ? L"Each Message Pool remembers its own run settings."
-          : L"Run settings are shared by all Message Pools.", TONE_MUTED);
-      break;
-  }
-  options_commit();
-}
-
-static void options_paint(HWND hwnd, HDC dc, RECT rc) {
-  options_layout(hwnd);
-  fill_rect(dc, rc, A.b_panel);
-  flat_frame(dc, rc, CLR_BORDER);
-  int pad = S(14);
-  RECT title = { pad, S(8), rc.right - pad, S(34) };
-  draw_str(dc, L"Blurt settings", title, A.f_title, CLR_TEXT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  for (int i = 0; i < OPTION_ROWS; i++) {
-    RECT row = options_row_rc[i];
-    BOOL toggle = i != 4 && i != 5;
-    if (toggle && options_hover == i) fill_rect(dc, row, A.b_panel2);
-    if (!toggle) continue;
-    int box = S(14);
-    RECT b = { row.left + pad, row.top + (row.bottom - row.top - box) / 2, 0, 0 };
-    b.right = b.left + box;
-    b.bottom = b.top + box;
-    BOOL on = option_checked(i);
-    fill_rect(dc, b, on ? A.b_accent : A.b_bg);
-    flat_frame(dc, b, on ? CLR_ACCENT : CLR_BORDER);
-    if (on) {
-      HPEN pen = CreatePen(PS_SOLID, S(2), CLR_DARK);
-      HGDIOBJ op = SelectObject(dc, pen);
-      MoveToEx(dc, b.left + S(3), b.top + S(7), NULL);
-      LineTo(dc, b.left + S(6), b.top + S(10));
-      LineTo(dc, b.left + S(11), b.top + S(4));
-      SelectObject(dc, op);
-      DeleteObject(pen);
-    }
-    RECT tr = { b.right + S(10), row.top, row.right - pad, row.bottom };
-    draw_str(dc, option_label(i), tr, A.f_body, on ? CLR_TEXT : CLR_MUTED,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-  }
-
-  RECT mrow = options_row_rc[4];
-  RECT mlabel = { mrow.left + pad, mrow.top, options_rc_minutes.left - S(8),
-                  mrow.bottom };
-  draw_str(dc, L"Stop after", mlabel, A.f_body, CLR_MUTED,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT msuffix = { options_rc_minutes.right + S(8), mrow.top,
-                   mrow.right - pad, mrow.bottom };
-  draw_str(dc, L"minutes", msuffix, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT mrow2 = options_row_rc[5];
-  RECT mlabel2 = { mrow2.left + pad, mrow2.top, options_rc_messages.left - S(8),
-                   mrow2.bottom };
-  draw_str(dc, L"Or after", mlabel2, A.f_body, CLR_MUTED,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT msuffix2 = { options_rc_messages.right + S(8), mrow2.top,
-                    mrow2.right - pad, mrow2.bottom };
-  draw_str(dc, L"messages", msuffix2, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-  fill_rect(dc, options_rc_minutes, A.b_bg);
-  flat_frame(dc, options_rc_minutes, CLR_BORDER);
-  fill_rect(dc, options_rc_messages, A.b_bg);
-  flat_frame(dc, options_rc_messages, CLR_BORDER);
-
-  int footer_y = rc.bottom - S(46);
-  hline(dc, pad, footer_y, rc.right - pad * 2, CLR_BORDER);
-  BOOL hot = options_hover == 100;
-  fill_rect(dc, options_rc_close, hot ? A.b_accent_press : A.b_accent);
-  flat_frame(dc, options_rc_close, CLR_ACCENT);
-  draw_str(dc, L"Done", options_rc_close, A.f_button, CLR_TEXT,
-      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  RECT hint = { pad, footer_y + S(9), options_rc_close.left - S(10),
-                footer_y + S(37) };
-  draw_str(dc, L"Changes apply immediately.", hint, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-}
-
-static LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-  switch (msg) {
-    case WM_CREATE: {
-      opt_minutes = CreateWindowExW(0, L"EDIT", L"0",
-          WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
-          0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MINUTES,
-          GetModuleHandleW(NULL), NULL);
-      opt_messages = CreateWindowExW(0, L"EDIT", L"0",
-          WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
-          0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MESSAGES,
-          GetModuleHandleW(NULL), NULL);
-      if (opt_minutes) {
-        SendMessageW(opt_minutes, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-        SendMessageW(opt_minutes, EM_SETLIMITTEXT, 6, 0);
-        SetWindowTheme(opt_minutes, L"DarkMode_Explorer", NULL);
-      }
-      if (opt_messages) {
-        SendMessageW(opt_messages, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-        SendMessageW(opt_messages, EM_SETLIMITTEXT, 9, 0);
-        SetWindowTheme(opt_messages, L"DarkMode_Explorer", NULL);
-      }
-      wchar_t buf[16];
-      StringCchPrintfW(buf, 16, L"%d", A.autostop_mins);
-      if (opt_minutes) SetWindowTextW(opt_minutes, buf);
-      StringCchPrintfW(buf, 16, L"%d", A.autostop_msgs);
-      if (opt_messages) SetWindowTextW(opt_messages, buf);
-      options_layout(hwnd);
-      return 0;
-    }
-    case WM_SIZE:
-      options_layout(hwnd);
-      InvalidateRect(hwnd, NULL, FALSE);
-      return 0;
-    case WM_ERASEBKGND:
-      return 1;
-    case WM_PAINT: {
-      PAINTSTRUCT ps;
-      HDC dc = BeginPaint(hwnd, &ps);
-      RECT rc;
-      GetClientRect(hwnd, &rc);
-      options_paint(hwnd, dc, rc);
-      EndPaint(hwnd, &ps);
-      return 0;
-    }
-    case WM_CTLCOLOREDIT: {
-      HDC dc = (HDC)wp;
-      SetTextColor(dc, CLR_TEXT);
-      SetBkColor(dc, CLR_EDIT);
-      return (LRESULT)A.b_edit;
-    }
-    case WM_COMMAND:
-      if (HIWORD(wp) == EN_CHANGE) {
-        options_commit();
-        return 0;
-      }
-      if (LOWORD(wp) == 1 && HIWORD(wp) == BN_CLICKED) {
-        close_options_popup();
-        return 0;
-      }
-      return 0;
-    case WM_MOUSEMOVE: {
-      POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-      int hover = -1;
-      if (PtInRect(&options_rc_close, pt)) hover = 100;
-      else {
-        for (int i = 0; i < OPTION_ROWS; i++) {
-          if (i == 4 || i == 5) continue;
-          if (PtInRect(&options_row_rc[i], pt)) { hover = i; break; }
-        }
-      }
-      if (hover != options_hover) {
-        options_hover = hover;
-        InvalidateRect(hwnd, NULL, FALSE);
-      }
-      TRACKMOUSEEVENT tme;
-      ZeroMemory(&tme, sizeof(tme));
-      tme.cbSize = sizeof(tme);
-      tme.dwFlags = TME_LEAVE;
-      tme.hwndTrack = hwnd;
-      TrackMouseEvent(&tme);
-      return 0;
-    }
-    case WM_MOUSELEAVE:
-      if (options_hover != -1) {
-        options_hover = -1;
-        InvalidateRect(hwnd, NULL, FALSE);
-      }
-      return 0;
-    case WM_SETCURSOR:
-      if (LOWORD(lp) == HTCLIENT) {
-        POINT pt;
-        GetCursorPos(&pt);
-        ScreenToClient(hwnd, &pt);
-        BOOL hand = PtInRect(&options_rc_close, pt);
-        for (int i = 0; i < OPTION_ROWS && !hand; i++) {
-          if (i == 4 || i == 5) continue;
-          if (PtInRect(&options_row_rc[i], pt)) hand = TRUE;
-        }
-        SetCursor(LoadCursorW(NULL, hand ? IDC_HAND : IDC_ARROW));
-        return TRUE;
-      }
-      break;
-    case WM_LBUTTONUP: {
-      POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-      if (PtInRect(&options_rc_close, pt)) {
-        close_options_popup();
-        return 0;
-      }
-      for (int i = 0; i < OPTION_ROWS; i++) {
-        if (i == 4 || i == 5) continue;
-        if (PtInRect(&options_row_rc[i], pt)) {
-          options_toggle(i);
-          InvalidateRect(hwnd, NULL, FALSE);
-          return 0;
-        }
-      }
-      return 0;
-    }
-    case WM_KEYDOWN:
-      if (wp == VK_ESCAPE) {
-        close_options_popup();
-        return 0;
-      }
-      return 0;
-    case WM_ACTIVATE:
-      if (options_ready && LOWORD(wp) == WA_INACTIVE) close_options_popup();
-      return 0;
-    case WM_DESTROY:
-      if (options_popup == hwnd) {
-        options_popup = NULL;
-        options_ready = FALSE;
-        opt_minutes = NULL;
-        opt_messages = NULL;
-      }
-      return 0;
-  }
-  return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void close_options_popup(void) {
-  HWND h = options_popup;
-  if (!h) return;
-  options_commit();
-  options_popup = NULL;
-  options_ready = FALSE;
-  DestroyWindow(h);
-  SetFocus(A.text);
-}
-
-static void open_options_popup(void) {
-  if (options_popup) { close_options_popup(); return; }
-  close_unit_popup();
-  close_choice_popup();
-  close_pool_popup();
-  options_commit();
-  RECT b, wa;
-  GetWindowRect(A.rc_options.left ? A.hwnd : A.hwnd, &b);
-  b.left = A.rc_options.left;
-  b.top = A.rc_options.top;
-  b.right = A.rc_options.right;
-  b.bottom = A.rc_options.bottom;
-  POINT tl = { b.left, b.bottom };
-  ClientToScreen(A.hwnd, &tl);
-  work_area(&wa);
-  int w = S(352);
-  int h = S(40) + OPTION_ROWS * S(30) + S(46) + 2;
-  int x = tl.x - w + (b.right - b.left);
-  int y = tl.y + S(4);
-  if (x + w > wa.right - S(4)) x = wa.right - S(4) - w;
-  if (x < wa.left + S(4)) x = wa.left + S(4);
-  if (y + h > wa.bottom - S(4)) y = tl.y - (b.bottom - b.top) - h - S(6);
-  if (y < wa.top + S(4)) y = wa.top + S(4);
-  options_hover = -1;
-  options_popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-      OPTIONS_CLASS, L"", WS_POPUP, x, y, w, h, A.hwnd, NULL,
-      GetModuleHandleW(NULL), NULL);
-  if (!options_popup) return;
-  options_ready = FALSE;
-  ShowWindow(options_popup, SW_SHOW);
-  SetFocus(options_popup);
-  options_ready = TRUE;
-  InvalidateRect(options_popup, NULL, TRUE);
 }
 
 /* ---------- about / shortcuts popup ---------- */
@@ -5098,8 +4830,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Settings now live in the RUN panel, Dry Run is gone, and Windows "
-         L"notifications are always on so you never miss a finish or pause.";
+  return L"Every setting now lives inline in the RUN panel, the idle badge is "
+         L"cleaner, and the layout stays clear even at the smallest window size.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -5270,7 +5002,6 @@ static void close_about_popup(void) {
 
 static void open_about_popup(void) {
   if (about_popup) return;
-  close_options_popup();
   close_unit_popup();
   close_choice_popup();
   close_pool_popup();
@@ -6013,7 +5744,6 @@ static void close_click_popup(void) {
 
 static void open_click_popup(void) {
   if (click_popup) return;
-  close_options_popup();
   close_unit_popup();
   close_choice_popup();
   close_pool_popup();
@@ -6780,6 +6510,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
       init_brushes();
       init_fonts();
+      /* Creating the auto-stop edits sends EN_CHANGE, which would save the
+         still-empty state over settings.ini before they are loaded. */
+      A.syncing_stop = TRUE;
       create_controls(hwnd);
       load_settings();
 
@@ -6812,8 +6545,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       MINMAXINFO *mmi = (MINMAXINFO *)lParam;
       RECT wa;
       work_area(&wa);
-      mmi->ptMinTrackSize.x = clamp_i(S(460), 320, wa.right - wa.left);
-      mmi->ptMinTrackSize.y = clamp_i(S(440), 240, wa.bottom - wa.top);
+      RECT minr = { 0, 0, S(720), S(520) };
+      AdjustWindowRectEx(&minr, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), FALSE,
+          (DWORD)GetWindowLongW(hwnd, GWL_EXSTYLE));
+      mmi->ptMinTrackSize.x = clamp_i(minr.right - minr.left, 320,
+          wa.right - wa.left);
+      mmi->ptMinTrackSize.y = clamp_i(minr.bottom - minr.top, 240,
+          wa.bottom - wa.top);
       break;
     }
     case WM_DPICHANGED: {
@@ -6862,7 +6600,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       HWND ctl = (HWND)lParam;
       BOOL enabled = IsWindowEnabled(ctl);
       BOOL editor = ctl == A.text || ctl == A.find_edit;
-      BOOL dimmed = ctl == A.edit_loops && A.inf_opt;
+      BOOL dimmed = (ctl == A.edit_loops && A.inf_opt) ||
+          ((ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs) &&
+           !A.autostop_on);
       SetTextColor(dc, enabled ? CLR_TEXT : CLR_FAINT);
       SetBkColor(dc, editor ? CLR_EDIT : (dimmed ? CLR_PANEL : CLR_BG));
       return (LRESULT)(editor ? A.b_edit : (dimmed ? A.b_panel : A.b_bg));
@@ -6903,6 +6643,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         sync_loops_status();
         break;
       }
+      if ((id == ID_OPT_MINUTES || id == ID_OPT_MESSAGES) &&
+          code == EN_CHANGE) {
+        if (!A.syncing_stop) options_commit();
+        break;
+      }
+      if ((id == ID_OPT_MINUTES || id == ID_OPT_MESSAGES) &&
+          code == EN_KILLFOCUS) {
+        wchar_t buf[16];
+        options_commit();
+        StringCchPrintfW(buf, 16, L"%d",
+            id == ID_OPT_MINUTES ? A.autostop_mins : A.autostop_msgs);
+        A.syncing_stop = TRUE;
+        SetWindowTextW(id == ID_OPT_MINUTES ? A.edit_stop_mins
+                                           : A.edit_stop_msgs, buf);
+        A.syncing_stop = FALSE;
+        break;
+      }
       if (code != BN_CLICKED) break;
       switch (id) {
         case ID_INF: {
@@ -6937,6 +6694,53 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case ID_CLICKS:
           if (click_popup) close_click_popup();
           else open_click_popup();
+          break;
+        case ID_OPT_TRAY:
+          A.tray = !A.tray;
+          tray_sync();
+          refresh_run_options();
+          save_settings();
+          set_status(A.tray ? L"Blurt will keep running in the system tray."
+                            : L"Blurt no longer uses the system tray.",
+              TONE_MUTED);
+          break;
+        case ID_OPT_CHIME:
+          A.cue_sound = !A.cue_sound;
+          refresh_run_options();
+          save_settings();
+          set_status(A.cue_sound ? L"Chime on finish and pause is on."
+                                 : L"Chime is off.", TONE_MUTED);
+          break;
+        case ID_OPT_FLASH:
+          A.cue_flash = !A.cue_flash;
+          refresh_run_options();
+          save_settings();
+          set_status(A.cue_flash ? L"Taskbar flash on finish and pause is on."
+                                 : L"Taskbar flash is off.", TONE_MUTED);
+          break;
+        case ID_OPT_AUTOSTOP:
+          A.autostop_on = !A.autostop_on;
+          refresh_run_options();
+          save_settings();
+          set_status(A.autostop_on
+              ? L"Auto-stop is on. Zero means that limit is ignored."
+              : L"Auto-stop is off.", TONE_MUTED);
+          break;
+        case ID_OPT_POOLS:
+          A.perpool = !A.perpool;
+          if (A.perpool) {
+            for (int i = 0; i < g_pool_count; i++) {
+              if (!g_pools[i].p_valid) profile_store(&g_pools[i]);
+            }
+            profiles_save();
+          } else {
+            profiles_save();
+          }
+          refresh_run_options();
+          save_settings();
+          set_status(A.perpool
+              ? L"Each Message Pool remembers its own run settings."
+              : L"Run settings are shared by all Message Pools.", TONE_MUTED);
           break;
         case ID_FIND_PREV:
           find_do(-1);
@@ -7064,10 +6868,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       RECT anchor = { 0, 0, 0, 0 };
       wchar_t stats[512];
       BOOL is_badge = FALSE;
-      if (PtInRect(&A.rc_options, pt)) {
-        text = L"Blurt settings: tray, chime, taskbar flash, auto-stop, per-pool profiles";
-        anchor = A.rc_options;
-      } else if (PtInRect(&A.rc_boot, pt)) {
+      if (PtInRect(&A.rc_boot, pt)) {
         text = L"Start Blurt with Windows";
         anchor = A.rc_boot;
       } else if (PtInRect(&A.rc_version, pt)) {
@@ -7107,7 +6908,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       POINT pt;
       GetCursorPos(&pt);
       ScreenToClient(hwnd, &pt);
-      if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_options, pt) ||
+      if (PtInRect(&A.rc_version, pt) ||
           PtInRect(&A.rc_boot, pt) || PtInRect(&A.rc_badge, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
@@ -7127,10 +6928,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
               TONE_ERROR);
         }
         InvalidateRect(hwnd, &A.rc_header, FALSE);
-        break;
-      }
-      if (PtInRect(&A.rc_options, pt)) {
-        open_options_popup();
         break;
       }
       if (PtInRect(&A.rc_version, pt))
@@ -7292,7 +7089,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       close_unit_popup();
       close_pool_popup();
       close_choice_popup();
-      close_options_popup();
       close_about_popup();
       if (A.tray_added) {
         NOTIFYICONDATAW nid;
@@ -7422,16 +7218,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   choice.hCursor = LoadCursorW(NULL, IDC_ARROW);
   choice.lpszClassName = CHOICE_POPUP_CLASS;
   RegisterClassExW(&choice);
-
-  WNDCLASSEXW options;
-  ZeroMemory(&options, sizeof(options));
-  options.cbSize = sizeof(options);
-  options.style = CS_DROPSHADOW;
-  options.lpfnWndProc = options_proc;
-  options.hInstance = inst;
-  options.hCursor = LoadCursorW(NULL, IDC_ARROW);
-  options.lpszClassName = OPTIONS_CLASS;
-  RegisterClassExW(&options);
 
   WNDCLASSEXW about;
   ZeroMemory(&about, sizeof(about));
