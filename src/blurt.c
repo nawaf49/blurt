@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.9.0"
+#define APP_VERSION    L"v1.10.0"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -55,12 +55,12 @@ enum {
   ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_FOCUS,
   ID_CLICKS,
   ID_FIND = 200, ID_FIND_PREV, ID_FIND_NEXT, ID_FIND_CLOSE,
-  ID_OPT_TRAY = 210, ID_OPT_CHIME, ID_OPT_FLASH, ID_OPT_AUTOSTOP,
-  ID_OPT_MINUTES, ID_OPT_MESSAGES, ID_OPT_POOLS
+  ID_OPT_TRAY = 210, ID_OPT_AUTOSTOP = 213, ID_OPT_MINUTES, ID_OPT_MESSAGES
 };
 
 #define HIST_MAX 40
-#define PROFILES_VERSION L"BLURTPROFILES1"
+#define PROFILES_VERSION  L"BLURTPROFILES2"
+#define PROFILES_VERSION1 L"BLURTPROFILES1"
 #define CLICK_MAX 32
 #define CLICK_ROWS 7
 
@@ -108,7 +108,7 @@ typedef struct {
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
   HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_focus;
   HWND btn_clicks;
-  HWND chk_tray, chk_chime, chk_flash, chk_autostop, chk_perpool;
+  HWND chk_tray, chk_autostop;
   HWND edit_stop_mins, edit_stop_msgs;
   HWND find_edit, find_prev, find_next, find_close;
   HWND unit, unit_popup, order_popup, progress;
@@ -119,7 +119,7 @@ typedef struct {
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
   RECT rc_focus, rc_clicks;
-  RECT rc_tray, rc_chime, rc_flash, rc_autostop, rc_stop_mins, rc_stop_msgs, rc_perpool;
+  RECT rc_tray, rc_autostop, rc_stop_mins, rc_stop_msgs;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
@@ -145,7 +145,7 @@ typedef struct {
   BOOL click_active;
   DWORD focus_pid;
   BOOL tray, cue_sound, cue_flash;
-  BOOL autostop_on, perpool;
+  BOOL autostop_on;
   int autostop_mins, autostop_msgs;
   wchar_t *hist[HIST_MAX], *redo[HIST_MAX], *hist_last;
   int hist_n, redo_n;
@@ -168,13 +168,24 @@ typedef struct {
 } App;
 
 typedef struct {
+  int x, y;
+  int delay_ms;
+  BOOL enabled;
+} ClickStep;
+
+typedef struct {
   int id;
   wchar_t *name;
   wchar_t *text;
   BOOL dirty;
   BOOL p_valid;
   int p_loops, p_unit, p_order;
-  BOOL p_infinite, p_paste, p_jitter;
+  BOOL p_infinite, p_paste, p_jitter, p_shift_enter, p_focus_lock;
+  BOOL p_autostop_on;
+  int p_autostop_mins, p_autostop_msgs;
+  BOOL p_click_on;
+  int p_click_unit, p_click_count;
+  ClickStep p_clicks[CLICK_MAX];
   wchar_t p_seconds[32];
 } Pool;
 
@@ -232,12 +243,6 @@ static int about_hover;
 static RECT about_rc_check, about_rc_close;
 
 /* ---------- coordinate click sequence ---------- */
-typedef struct {
-  int x, y;
-  int delay_ms;
-  BOOL enabled;
-} ClickStep;
-
 static ClickStep g_clicks[CLICK_MAX];
 static int g_click_count;
 static BOOL g_click_on;
@@ -1145,10 +1150,7 @@ static BOOL is_checked(HWND h) {
   if (id == ID_SHIFT_ENTER) return A.shift_enter;
   if (id == ID_FOCUS) return A.focus_lock;
   if (id == ID_OPT_TRAY) return A.tray;
-  if (id == ID_OPT_CHIME) return A.cue_sound;
-  if (id == ID_OPT_FLASH) return A.cue_flash;
   if (id == ID_OPT_AUTOSTOP) return A.autostop_on;
-  if (id == ID_OPT_POOLS) return A.perpool;
   return FALSE;
 }
 
@@ -1184,10 +1186,7 @@ static void refresh_run_options(void) {
   if (A.chk_shift) InvalidateRect(A.chk_shift, NULL, TRUE);
   if (A.chk_focus) InvalidateRect(A.chk_focus, NULL, TRUE);
   if (A.chk_tray) InvalidateRect(A.chk_tray, NULL, TRUE);
-  if (A.chk_chime) InvalidateRect(A.chk_chime, NULL, TRUE);
-  if (A.chk_flash) InvalidateRect(A.chk_flash, NULL, TRUE);
   if (A.chk_autostop) InvalidateRect(A.chk_autostop, NULL, TRUE);
-  if (A.chk_perpool) InvalidateRect(A.chk_perpool, NULL, TRUE);
   if (A.edit_stop_mins) EnableWindow(A.edit_stop_mins, A.autostop_on);
   if (A.edit_stop_msgs) EnableWindow(A.edit_stop_msgs, A.autostop_on);
   refresh_click_label();
@@ -1366,9 +1365,6 @@ static void apply_fonts(void) {
   SendMessageW(A.chk_focus, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_clicks, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_tray, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-  SendMessageW(A.chk_chime, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-  SendMessageW(A.chk_flash, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-  SendMessageW(A.chk_perpool, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_autostop, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.edit_stop_mins, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.edit_stop_msgs, WM_SETFONT, (WPARAM)A.f_body, TRUE);
@@ -1591,9 +1587,6 @@ static void create_tips(void) {
   tip_register(A.chk_focus, L"Pause automatically when the focus leaves the window a run started in");
   tip_register(A.btn_clicks, L"Run an ordered list of coordinate clicks before typing starts");
   tip_register(A.chk_tray, L"Hide to the system tray when minimized or closed, keeping hotkeys active");
-  tip_register(A.chk_chime, L"Play a subtle chime when a run finishes or pauses");
-  tip_register(A.chk_flash, L"Flash the taskbar button when a run finishes or pauses");
-  tip_register(A.chk_perpool, L"Remember Loops, Delay, Order, Typing Mode and Jitter for each Message Pool");
   tip_register(A.chk_autostop, L"Stop a run automatically after a set number of minutes or messages");
   tip_register(A.edit_stop_mins, L"Auto-stop after this many minutes; 0 ignores the time limit");
   tip_register(A.edit_stop_msgs, L"Auto-stop after this many messages; 0 ignores the message limit");
@@ -1643,12 +1636,6 @@ static void create_controls(HWND hwnd) {
 
   A.chk_tray = CreateWindowExW(0, L"BUTTON", L"Tray", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_TRAY, inst, NULL);
-  A.chk_chime = CreateWindowExW(0, L"BUTTON", L"Chime", style,
-      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_CHIME, inst, NULL);
-  A.chk_flash = CreateWindowExW(0, L"BUTTON", L"Flash", style,
-      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_FLASH, inst, NULL);
-  A.chk_perpool = CreateWindowExW(0, L"BUTTON", L"Pool profiles", style,
-      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_POOLS, inst, NULL);
   A.chk_autostop = CreateWindowExW(0, L"BUTTON", L"Auto-stop", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_AUTOSTOP, inst, NULL);
   A.edit_stop_mins = CreateWindowExW(0, L"EDIT", L"0",
@@ -1819,9 +1806,6 @@ static void layout(void) {
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
   int click_w = text_w(mdc, A.f_sub, L"Clicks: 10") + S(46);
   int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
-  int chime_w = text_w(mdc, A.f_sub, L"Chime") + S(34);
-  int flash_w = text_w(mdc, A.f_sub, L"Flash") + S(34);
-  int pool_w = text_w(mdc, A.f_sub, L"Pool profiles") + S(34);
   int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(34);
   int after_w = text_w(mdc, A.f_sub, L"after");
   int min_w = text_w(mdc, A.f_sub, L"min");
@@ -1832,16 +1816,14 @@ static void layout(void) {
   int stop_msgs_w = S(50);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + click_w + gap2;
-  int row4_w = tray_w + chime_w + flash_w + pool_w + gap2 * 3;
-  int row5_w = auto_w + S(8) + after_w + S(6) + stop_mins_w + S(4) + min_w +
-      S(10) + stop_msgs_w + S(4) + msgs_w;
+  int row4_w = tray_w + gap2 + auto_w + S(8) + after_w + S(6) +
+      stop_mins_w + S(4) + min_w + S(10) + stop_msgs_w + S(4) + msgs_w;
   int run_w = A.compact ? S(262) : S(320);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
   if (run_w < run_needed) run_w = run_needed;
   if (run_w < row2_w) run_w = row2_w;
   if (run_w < row3_w) run_w = row3_w;
   if (run_w < row4_w) run_w = row4_w;
-  if (run_w < row5_w) run_w = row5_w;
   int hot_gap = A.compact ? S(8) : S(10);
   int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
@@ -1851,7 +1833,7 @@ static void layout(void) {
   int row_gap = A.compact ? S(6) : S(8);
   int group_h = group_label + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
-      field_h + row_gap + field_h + hint_gap + hint_h + S(2);
+      field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -1973,28 +1955,15 @@ static void layout(void) {
   int ry3 = ry2 + field_h + row_gap;
   set_rect(&A.rc_tray, A.rc_msg.left, ry3,
       A.rc_msg.left + tray_w, ry3 + field_h);
-  set_rect(&A.rc_chime, A.rc_tray.right + gap2, ry3,
-      A.rc_tray.right + gap2 + chime_w, ry3 + field_h);
-  set_rect(&A.rc_flash, A.rc_chime.right + gap2, ry3,
-      A.rc_chime.right + gap2 + flash_w, ry3 + field_h);
-  set_rect(&A.rc_perpool, A.rc_flash.right + gap2, ry3,
-      A.rc_flash.right + gap2 + pool_w, ry3 + field_h);
   MoveWindow(A.chk_tray, A.rc_tray.left, A.rc_tray.top,
       A.rc_tray.right - A.rc_tray.left, A.rc_tray.bottom - A.rc_tray.top, TRUE);
-  MoveWindow(A.chk_chime, A.rc_chime.left, A.rc_chime.top,
-      A.rc_chime.right - A.rc_chime.left, A.rc_chime.bottom - A.rc_chime.top, TRUE);
-  MoveWindow(A.chk_flash, A.rc_flash.left, A.rc_flash.top,
-      A.rc_flash.right - A.rc_flash.left, A.rc_flash.bottom - A.rc_flash.top, TRUE);
-  MoveWindow(A.chk_perpool, A.rc_perpool.left, A.rc_perpool.top,
-      A.rc_perpool.right - A.rc_perpool.left, A.rc_perpool.bottom - A.rc_perpool.top, TRUE);
 
-  int ry4 = ry3 + field_h + row_gap;
-  set_rect(&A.rc_autostop, A.rc_msg.left, ry4,
-      A.rc_msg.left + auto_w, ry4 + field_h);
+  set_rect(&A.rc_autostop, A.rc_tray.right + gap2, ry3,
+      A.rc_tray.right + gap2 + auto_w, ry3 + field_h);
   int mins_x = A.rc_autostop.right + S(8) + after_w + S(6);
-  set_rect(&A.rc_stop_mins, mins_x, ry4, mins_x + stop_mins_w, ry4 + field_h);
+  set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_mins_w, ry3 + field_h);
   int msgs_x = A.rc_stop_mins.right + S(4) + min_w + S(10);
-  set_rect(&A.rc_stop_msgs, msgs_x, ry4, msgs_x + stop_msgs_w, ry4 + field_h);
+  set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_msgs_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
   MoveWindow(A.edit_stop_mins, A.rc_stop_mins.left + 1, A.rc_stop_mins.top + 1,
@@ -2027,8 +1996,8 @@ static void layout(void) {
       A.rc_hot_resume.right - A.rc_hot_resume.left,
       A.rc_hot_resume.bottom - A.rc_hot_resume.top, TRUE);
 
-  set_rect(&A.rc_msg_hint, A.rc_msg.left, ry4 + field_h + hint_gap,
-      A.rc_msg.right, ry4 + field_h + hint_gap + hint_h);
+  set_rect(&A.rc_msg_hint, A.rc_msg.left, ry3 + field_h + hint_gap,
+      A.rc_msg.right, ry3 + field_h + hint_gap + hint_h);
   int hot_hint_y = A.rc_hot_start.bottom + field_h + row_gap + hint_gap;
   set_rect(&A.rc_hot_hint, A.rc_hot.left, hot_hint_y,
       A.rc_hot.right, hot_hint_y + hint_h);
@@ -2331,23 +2300,23 @@ static void paint(HDC dc, RECT client) {
   draw_boot(dc, A.rc_boot, A.autostart);
 
   int title_w = text_w(dc, A.f_title, APP_NAME);
-  int badge_h = A.compact ? S(18) : S(20);
-  int badge_w = S(16) + text_w(dc, A.f_chip, A.state) + S(6);
-  int badge_x = A.rc_header.left + title_w + S(10);
-  int badge_y = (A.rc_header.top + A.rc_header.bottom - badge_h) / 2;
+  wchar_t state_label[48];
+  StringCchCopyW(state_label, 48, A.state);
+  CharUpperBuffW(state_label, (DWORD)wcslen(state_label));
+  int badge_x = A.rc_header.left + title_w + S(12);
   int badge_limit = A.rc_boot.left - S(12);
+  int badge_w = text_w(dc, A.f_chip, state_label) +
+      (int)wcslen(state_label) * S(1) + S(2);
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
-  if (badge_w < S(46)) badge_w = S(46);
-  RECT badge = { badge_x, badge_y, badge_x + badge_w, badge_y + badge_h };
+  if (badge_w < S(34)) badge_w = S(34);
+  RECT badge = { badge_x, A.rc_header.top, badge_x + badge_w,
+                 A.rc_header.bottom };
   A.rc_badge = badge;
-  RECT bdot = { badge.left + S(2), badge.top + (badge_h - S(6)) / 2,
-                badge.left + S(8), badge.top + (badge_h - S(6)) / 2 + S(6) };
-  HBRUSH bdot_brush = CreateSolidBrush(tone_color(A.state_tone));
-  fill_rect(dc, bdot, bdot_brush);
-  DeleteObject(bdot_brush);
-  RECT btext = { badge.left + S(12), badge.top, badge.right - S(2), badge.bottom };
-  draw_str(dc, A.state, btext, A.f_chip, tone_color(A.state_tone),
+  COLORREF state_color = tone_color(A.state_tone);
+  SetTextCharacterExtra(dc, S(1));
+  draw_str(dc, state_label, badge, A.f_chip, state_color,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  SetTextCharacterExtra(dc, 0);
 
   if (A.find_open) {
     fill_rect(dc, A.rc_find, A.b_panel2);
@@ -2576,9 +2545,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_INF || d->CtlID == ID_JITTER ||
       d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_FOCUS ||
-      d->CtlID == ID_OPT_TRAY || d->CtlID == ID_OPT_CHIME ||
-      d->CtlID == ID_OPT_FLASH || d->CtlID == ID_OPT_AUTOSTOP ||
-      d->CtlID == ID_OPT_POOLS) {
+      d->CtlID == ID_OPT_TRAY || d->CtlID == ID_OPT_AUTOSTOP) {
     fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
     int box = S(14);
     RECT b = { d->rcItem.left + S(1),
@@ -3060,6 +3027,16 @@ static void profile_store(Pool *p) {
   p->p_order = A.order_index;
   p->p_paste = A.paste_mode;
   p->p_jitter = A.jitter;
+  p->p_shift_enter = A.shift_enter;
+  p->p_focus_lock = A.focus_lock;
+  p->p_autostop_on = A.autostop_on;
+  p->p_autostop_mins = A.autostop_mins;
+  p->p_autostop_msgs = A.autostop_msgs;
+  p->p_click_on = g_click_on;
+  p->p_click_unit = g_click_unit;
+  p->p_click_count = g_click_count;
+  if (g_click_count > 0)
+    memcpy(p->p_clicks, g_clicks, (size_t)g_click_count * sizeof(ClickStep));
   if (A.edit_seconds)
     GetWindowTextW(A.edit_seconds, p->p_seconds, 32);
   else
@@ -3074,6 +3051,23 @@ static void profile_apply(Pool *p) {
   A.order_index = clamp_i(p->p_order, 0, 2);
   A.paste_mode = p->p_paste;
   A.jitter = p->p_jitter;
+  A.shift_enter = p->p_shift_enter;
+  A.focus_lock = p->p_focus_lock;
+  A.autostop_on = p->p_autostop_on;
+  A.autostop_mins = clamp_i(p->p_autostop_mins, 0, 100000);
+  A.autostop_msgs = clamp_i(p->p_autostop_msgs, 0, 100000000);
+  A.syncing_stop = TRUE;
+  if (A.edit_stop_mins) {
+    wchar_t buf[16];
+    StringCchPrintfW(buf, 16, L"%d", A.autostop_mins);
+    SetWindowTextW(A.edit_stop_mins, buf);
+  }
+  if (A.edit_stop_msgs) {
+    wchar_t buf[16];
+    StringCchPrintfW(buf, 16, L"%d", A.autostop_msgs);
+    SetWindowTextW(A.edit_stop_msgs, buf);
+  }
+  A.syncing_stop = FALSE;
   if (A.edit_seconds) {
     wchar_t buf[32];
     StringCchCopyW(buf, 32, p->p_seconds[0] ? p->p_seconds : L"0");
@@ -3090,6 +3084,13 @@ static void profile_apply(Pool *p) {
   A.syncing_loops = FALSE;
   EnableWindow(A.edit_loops, !A.inf_opt);
   InvalidateRect(A.chk_inf, NULL, TRUE);
+  g_click_on = p->p_click_on;
+  g_click_unit = p->p_click_unit ? 1 : 0;
+  g_click_count = clamp_i(p->p_click_count, 0, CLICK_MAX);
+  if (g_click_count > 0)
+    memcpy(g_clicks, p->p_clicks, (size_t)g_click_count * sizeof(ClickStep));
+  click_sel = -1;
+  click_scroll = 0;
   refresh_run_options();
   A.applying_profile = FALSE;
 }
@@ -3102,12 +3103,49 @@ static void profiles_save(void) {
   for (int i = 0; i < g_pool_count; i++) {
     Pool *p = &g_pools[i];
     if (!p->p_valid) continue;
-    wchar_t line[272];
-    StringCchPrintfW(line, 272, L"%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n",
-        p->id, p->p_loops, p->p_unit, p->p_order,
-        p->p_infinite ? 1 : 0, p->p_paste ? 1 : 0, p->p_jitter ? 1 : 0,
-        p->p_seconds[0] ? p->p_seconds : L"0");
-    wb_puts(&b, line);
+    wb_num(&b, p->id);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_loops);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_unit);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_order);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_infinite ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_paste ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_jitter ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_shift_enter ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_focus_lock ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_autostop_on ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_autostop_mins);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_autostop_msgs);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_click_on ? 1 : 0);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_click_unit);
+    wb_puts(&b, L"\t");
+    wb_num(&b, p->p_click_count);
+    wb_puts(&b, L"\t");
+    wb_puts(&b, p->p_seconds[0] ? p->p_seconds : L"0");
+    for (int s = 0; s < p->p_click_count && s < CLICK_MAX; s++) {
+      ClickStep *c = &p->p_clicks[s];
+      wb_puts(&b, L"\t");
+      wb_num(&b, c->x);
+      wb_puts(&b, L",");
+      wb_num(&b, c->y);
+      wb_puts(&b, L",");
+      wb_num(&b, c->delay_ms);
+      wb_puts(&b, L",");
+      wb_num(&b, c->enabled ? 1 : 0);
+    }
+    wb_puts(&b, L"\n");
   }
   if (b.p) {
     wchar_t path[MAX_PATH], tmp[MAX_PATH];
@@ -3125,43 +3163,108 @@ static void profiles_load(void) {
   wchar_t *data = file_read_utf8(path);
   if (!data) return;
   const wchar_t *p = data;
+  int ver = 0;
   if (wcsncmp(p, PROFILES_VERSION, wcslen(PROFILES_VERSION)) == 0) {
+    ver = 2;
     p += wcslen(PROFILES_VERSION);
-    while (*p == L'\r' || *p == L'\n') p++;
-    while (*p) {
-      wchar_t *end;
-      long id = wcstol(p, &end, 10);
-      if (end == p) break;
+  } else if (wcsncmp(p, PROFILES_VERSION1, wcslen(PROFILES_VERSION1)) == 0) {
+    ver = 1;
+    p += wcslen(PROFILES_VERSION1);
+  } else {
+    free(data);
+    return;
+  }
+  while (*p == L'\r' || *p == L'\n') p++;
+  while (*p) {
+    wchar_t *end;
+    long id = wcstol(p, &end, 10);
+    if (end == p) break;
+    p = end;
+    if (*p == L'\t') p++;
+    long vals[14];
+    int nvals = ver == 2 ? 14 : 6;
+    BOOL ok = TRUE;
+    for (int i = 0; i < nvals; i++) {
+      vals[i] = wcstol(p, &end, 10);
+      if (end == p) { ok = FALSE; break; }
       p = end;
       if (*p == L'\t') p++;
-      long vals[6];
-      BOOL ok = TRUE;
-      for (int i = 0; i < 6; i++) {
-        vals[i] = wcstol(p, &end, 10);
-        if (end == p) { ok = FALSE; break; }
+    }
+    if (!ok) break;
+    wchar_t secs[32];
+    int sn = 0;
+    while (*p && *p != L'\t' && *p != L'\r' && *p != L'\n' && sn < 31)
+      secs[sn++] = *p++;
+    secs[sn] = 0;
+    ClickStep steps[CLICK_MAX];
+    int stepn = 0;
+    if (ver == 2) {
+      if (*p == L'\t') p++;
+      int want = clamp_i((int)vals[13], 0, CLICK_MAX);
+      for (int i = 0; i < want; i++) {
+        if (!*p || *p == L'\r' || *p == L'\n') break;
+        ClickStep c;
+        long x = wcstol(p, &end, 10);
+        if (end == p) break;
         p = end;
+        if (*p == L',') p++;
+        long y = wcstol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+        if (*p == L',') p++;
+        long d = wcstol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+        if (*p == L',') p++;
+        long en = wcstol(p, &end, 10);
+        if (end == p) break;
+        p = end;
+        c.x = (int)x;
+        c.y = (int)y;
+        c.delay_ms = clamp_i((int)d, 0, 1000000);
+        c.enabled = en != 0;
+        steps[stepn++] = c;
         if (*p == L'\t') p++;
       }
-      if (!ok) break;
-      wchar_t secs[32];
-      int sn = 0;
-      while (*p && *p != L'\r' && *p != L'\n' && sn < 31) secs[sn++] = *p++;
-      secs[sn] = 0;
-      while (*p && *p != L'\n') p++;
-      if (*p == L'\n') p++;
-      for (int i = 0; i < g_pool_count; i++) {
-        if (g_pools[i].id != (int)id) continue;
-        Pool *pool = &g_pools[i];
-        pool->p_valid = TRUE;
-        pool->p_loops = clamp_i((int)vals[0], 1, 999999);
-        pool->p_unit = clamp_i((int)vals[1], 0, 5);
-        pool->p_order = clamp_i((int)vals[2], 0, 2);
-        pool->p_infinite = vals[3] != 0;
-        pool->p_paste = vals[4] != 0;
-        pool->p_jitter = vals[5] != 0;
-        StringCchCopyW(pool->p_seconds, 32, secs[0] ? secs : L"0");
-        break;
+    }
+    while (*p && *p != L'\n') p++;
+    if (*p == L'\n') p++;
+    for (int i = 0; i < g_pool_count; i++) {
+      if (g_pools[i].id != (int)id) continue;
+      Pool *pool = &g_pools[i];
+      pool->p_valid = TRUE;
+      pool->p_loops = clamp_i((int)vals[0], 1, 999999);
+      pool->p_unit = clamp_i((int)vals[1], 0, 5);
+      pool->p_order = clamp_i((int)vals[2], 0, 2);
+      pool->p_infinite = vals[3] != 0;
+      pool->p_paste = vals[4] != 0;
+      pool->p_jitter = vals[5] != 0;
+      if (ver == 2) {
+        pool->p_shift_enter = vals[6] != 0;
+        pool->p_focus_lock = vals[7] != 0;
+        pool->p_autostop_on = vals[8] != 0;
+        pool->p_autostop_mins = clamp_i((int)vals[9], 0, 100000);
+        pool->p_autostop_msgs = clamp_i((int)vals[10], 0, 100000000);
+        pool->p_click_on = vals[11] != 0;
+        pool->p_click_unit = clamp_i((int)vals[12], 0, 1);
+        pool->p_click_count = stepn;
+        if (stepn > 0)
+          memcpy(pool->p_clicks, steps, (size_t)stepn * sizeof(ClickStep));
+      } else {
+        pool->p_shift_enter = A.shift_enter;
+        pool->p_focus_lock = A.focus_lock;
+        pool->p_autostop_on = A.autostop_on;
+        pool->p_autostop_mins = A.autostop_mins;
+        pool->p_autostop_msgs = A.autostop_msgs;
+        pool->p_click_on = g_click_on;
+        pool->p_click_unit = g_click_unit;
+        pool->p_click_count = g_click_count;
+        if (g_click_count > 0)
+          memcpy(pool->p_clicks, g_clicks,
+              (size_t)g_click_count * sizeof(ClickStep));
       }
+      StringCchCopyW(pool->p_seconds, 32, secs[0] ? secs : L"0");
+      break;
     }
   }
   free(data);
@@ -3315,10 +3418,10 @@ static void refresh_pool_tooltip(void) {
 
 static void pool_switch(int idx, BOOL announce) {
   if (idx < 0 || idx >= g_pool_count || idx == g_pool_index) return;
-  if (A.perpool) profile_store(pool_current());
+  profile_store(pool_current());
   pool_sync_current();
   if (pool_dirty) pools_save();
-  if (A.perpool) profiles_save();
+  profiles_save();
   g_pool_index = idx;
   Pool *p = pool_current();
   pool_loading = TRUE;
@@ -3328,7 +3431,7 @@ static void pool_switch(int idx, BOOL announce) {
   update_count();
   InvalidateRect(A.text, NULL, TRUE);
   refresh_pool_label();
-  if (A.perpool) profile_apply(p);
+  profile_apply(p);
   history_reset();
   if (announce) {
     wchar_t msg[160];
@@ -3403,6 +3506,7 @@ static void pool_delete(int idx) {
     update_count();
     refresh_pool_label();
     InvalidateRect(A.text, NULL, TRUE);
+    profile_apply(p);
     SetFocus(A.text);
   }
   pools_save();
@@ -3431,7 +3535,7 @@ static void pool_duplicate(int idx) {
     set_status(L"Could not duplicate the Message Pool.", TONE_ERROR);
     return;
   }
-  if (A.perpool) {
+  {
     Pool *dst = &g_pools[newidx];
     dst->p_valid = src->p_valid;
     dst->p_loops = src->p_loops;
@@ -3440,6 +3544,17 @@ static void pool_duplicate(int idx) {
     dst->p_infinite = src->p_infinite;
     dst->p_paste = src->p_paste;
     dst->p_jitter = src->p_jitter;
+    dst->p_shift_enter = src->p_shift_enter;
+    dst->p_focus_lock = src->p_focus_lock;
+    dst->p_autostop_on = src->p_autostop_on;
+    dst->p_autostop_mins = src->p_autostop_mins;
+    dst->p_autostop_msgs = src->p_autostop_msgs;
+    dst->p_click_on = src->p_click_on;
+    dst->p_click_unit = src->p_click_unit;
+    dst->p_click_count = src->p_click_count;
+    if (src->p_click_count > 0)
+      memcpy(dst->p_clicks, src->p_clicks,
+          (size_t)src->p_click_count * sizeof(ClickStep));
     StringCchCopyW(dst->p_seconds, 32, src->p_seconds);
   }
   pool_switch(newidx, FALSE);
@@ -4228,12 +4343,11 @@ static void load_settings(void) {
   A.focus_lock = GetPrivateProfileIntW(L"ui", L"focus_lock", 0, ini) != 0;
   click_settings_load(ini);
   A.tray = GetPrivateProfileIntW(L"ui", L"tray", 0, ini) != 0;
-  A.cue_sound = GetPrivateProfileIntW(L"ui", L"cue_sound", 0, ini) != 0;
-  A.cue_flash = GetPrivateProfileIntW(L"ui", L"cue_flash", 0, ini) != 0;
+  A.cue_sound = TRUE;
+  A.cue_flash = TRUE;
   A.autostop_on = GetPrivateProfileIntW(L"ui", L"autostop_on", 0, ini) != 0;
   A.autostop_mins = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_mins", 0, ini), 0, 100000);
   A.autostop_msgs = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_msgs", 0, ini), 0, 100000000);
-  A.perpool = GetPrivateProfileIntW(L"ui", L"perpool", 0, ini) != 0;
   A.syncing_stop = TRUE;
   StringCchPrintfW(buf, 128, L"%d", A.autostop_mins);
   SetWindowTextW(A.edit_stop_mins, buf);
@@ -4270,7 +4384,7 @@ static void load_settings(void) {
 
   pools_load();
   profiles_load();
-  if (A.perpool) profile_apply(pool_current());
+  profile_apply(pool_current());
   history_reset();
   tray_sync();
 
@@ -4310,14 +4424,13 @@ static void save_settings(void) {
   WritePrivateProfileStringW(L"ui", L"shift_enter", A.shift_enter ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"focus_lock", A.focus_lock ? L"1" : L"0", ini);
   WritePrivateProfileStringW(L"ui", L"tray", A.tray ? L"1" : L"0", ini);
-  WritePrivateProfileStringW(L"ui", L"cue_sound", A.cue_sound ? L"1" : L"0", ini);
-  WritePrivateProfileStringW(L"ui", L"cue_flash", A.cue_flash ? L"1" : L"0", ini);
+  WritePrivateProfileStringW(L"ui", L"cue_sound", L"1", ini);
+  WritePrivateProfileStringW(L"ui", L"cue_flash", L"1", ini);
   WritePrivateProfileStringW(L"ui", L"autostop_on", A.autostop_on ? L"1" : L"0", ini);
   StringCchPrintfW(buf, 128, L"%d", A.autostop_mins);
   WritePrivateProfileStringW(L"ui", L"autostop_mins", buf, ini);
   StringCchPrintfW(buf, 128, L"%d", A.autostop_msgs);
   WritePrivateProfileStringW(L"ui", L"autostop_msgs", buf, ini);
-  WritePrivateProfileStringW(L"ui", L"perpool", A.perpool ? L"1" : L"0", ini);
   click_settings_save(ini);
 
   const wchar_t *mod_keys[4] = {
@@ -4349,9 +4462,9 @@ static void save_settings(void) {
     WritePrivateProfileStringW(L"ui", keys[i], buf, ini);
   }
 
-  if (A.perpool) profile_store(pool_current());
+  profile_store(pool_current());
   pools_save();
-  if (A.perpool) profiles_save();
+  profiles_save();
 }
 
 /* ---------- unit picker ---------- */
@@ -4830,8 +4943,9 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Every setting now lives inline in the RUN panel, the idle badge is "
-         L"cleaner, and the layout stays clear even at the smallest window size.";
+  return L"Chime and taskbar flash now always fire when a run finishes or "
+         L"pauses, every pool automatically remembers all of its RUN "
+         L"settings, and the idle badge is plain tinted text.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6704,20 +6818,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                             : L"Blurt no longer uses the system tray.",
               TONE_MUTED);
           break;
-        case ID_OPT_CHIME:
-          A.cue_sound = !A.cue_sound;
-          refresh_run_options();
-          save_settings();
-          set_status(A.cue_sound ? L"Chime on finish and pause is on."
-                                 : L"Chime is off.", TONE_MUTED);
-          break;
-        case ID_OPT_FLASH:
-          A.cue_flash = !A.cue_flash;
-          refresh_run_options();
-          save_settings();
-          set_status(A.cue_flash ? L"Taskbar flash on finish and pause is on."
-                                 : L"Taskbar flash is off.", TONE_MUTED);
-          break;
         case ID_OPT_AUTOSTOP:
           A.autostop_on = !A.autostop_on;
           refresh_run_options();
@@ -6725,22 +6825,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           set_status(A.autostop_on
               ? L"Auto-stop is on. Zero means that limit is ignored."
               : L"Auto-stop is off.", TONE_MUTED);
-          break;
-        case ID_OPT_POOLS:
-          A.perpool = !A.perpool;
-          if (A.perpool) {
-            for (int i = 0; i < g_pool_count; i++) {
-              if (!g_pools[i].p_valid) profile_store(&g_pools[i]);
-            }
-            profiles_save();
-          } else {
-            profiles_save();
-          }
-          refresh_run_options();
-          save_settings();
-          set_status(A.perpool
-              ? L"Each Message Pool remembers its own run settings."
-              : L"Run settings are shared by all Message Pools.", TONE_MUTED);
           break;
         case ID_FIND_PREV:
           find_do(-1);
