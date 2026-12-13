@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.10.2"
+#define APP_VERSION    L"v1.10.3"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -220,6 +220,7 @@ static int g_tip_count;
 static HWND g_tip_hwnd, g_tip_owner;
 static wchar_t g_tip_text[512];
 static BOOL g_tip_badge;
+static BOOL g_startup_hover;
 static void tip_register(HWND tool, const wchar_t *text);
 static void tip_hide(void);
 static void tip_refresh(HWND tool);
@@ -1391,6 +1392,11 @@ static void apply_fonts(void) {
   SendMessageW(A.chk_autostop, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.edit_stop_mins, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.edit_stop_msgs, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  HWND numerics[4] = { A.edit_loops, A.edit_seconds, A.edit_stop_mins,
+                       A.edit_stop_msgs };
+  for (int i = 0; i < 4; i++)
+    SendMessageW(numerics[i], EM_SETMARGINS,
+        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(9), S(9)));
   if (A.find_edit) SendMessageW(A.find_edit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.find_prev, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.find_next, WM_SETFONT, (WPARAM)A.f_button, TRUE);
@@ -1632,10 +1638,10 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_GUTTER, inst, NULL);
 
   A.edit_loops = CreateWindowExW(0, L"EDIT", L"1",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
       0, 0, 10, 10, hwnd, (HMENU)ID_LOOPS, inst, NULL);
   A.edit_seconds = CreateWindowExW(0, L"EDIT", L"0",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_CENTER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP,
       0, 0, 10, 10, hwnd, (HMENU)ID_SECONDS, inst, NULL);
 
   A.unit = CreateWindowExW(0, L"BUTTON", UNIT_NAMES[0], style,
@@ -1663,10 +1669,10 @@ static void create_controls(HWND hwnd) {
   A.chk_autostop = CreateWindowExW(0, L"BUTTON", L"Auto-stop", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_AUTOSTOP, inst, NULL);
   A.edit_stop_mins = CreateWindowExW(0, L"EDIT", L"0",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MINUTES, inst, NULL);
   A.edit_stop_msgs = CreateWindowExW(0, L"EDIT", L"0",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_CENTER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MESSAGES, inst, NULL);
   SetWindowTheme(A.edit_stop_mins, L"DarkMode_Explorer", NULL);
   SetWindowTheme(A.edit_stop_msgs, L"DarkMode_Explorer", NULL);
@@ -2274,40 +2280,26 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 }
 
 /* ---------- painting ---------- */
-/* Geometric pens keep round caps and joins crisp at any DPI, unlike the
-   default cosmetic pens used elsewhere. */
-static HPEN vector_pen(COLORREF color, int width) {
-  LOGBRUSH lb;
-  lb.lbStyle = BS_SOLID;
-  lb.lbColor = color;
-  lb.lbHatch = 0;
-  if (width < 1) width = 1;
-  return ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND |
-      PS_JOIN_ROUND, (DWORD)width, &lb, 0, NULL);
-}
-
-/* A power symbol drawn with a geometric pen: an open ring plus a rounded
-   stem, so it stays smooth and even at every DPI. */
-static void draw_boot(HDC dc, RECT r, BOOL on) {
-  int cx = (r.left + r.right) / 2;
-  int cy = (r.top + r.bottom) / 2 + S(1);
-  COLORREF c = on ? CLR_ACCENT : CLR_FAINT;
-  int rad = S(6);
-  HPEN pen = vector_pen(c, S(2));
-  HGDIOBJ op = SelectObject(dc, pen);
-  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-  /* Leave a gap at the top: run the arc counter-clockwise from the upper
-     left (110 degrees) around to the upper right (70 degrees). */
-  int lx = cx + (int)(rad * cos(110.0 * 3.14159265358979 / 180.0));
-  int ly = cy - (int)(rad * sin(110.0 * 3.14159265358979 / 180.0));
-  int rx = cx + (int)(rad * cos(70.0 * 3.14159265358979 / 180.0));
-  int ry = cy - (int)(rad * sin(70.0 * 3.14159265358979 / 180.0));
-  Arc(dc, cx - rad, cy - rad, cx + rad, cy + rad, lx, ly, rx, ry);
+/* A clean pill switch for the Start with Windows setting. */
+static void draw_startup_switch(HDC dc, RECT r, BOOL on, BOOL hover) {
+  int h = r.bottom - r.top;
+  COLORREF track = on ? CLR_ACCENT : CLR_PANEL2;
+  COLORREF edge = hover ? (on ? CLR_TEXT : CLR_FAINT)
+                        : (on ? CLR_ACCENT : CLR_BORDER);
+  round_panel(dc, r, h / 2, track, edge);
+  int d = h - S(4);
+  if (d < S(8)) d = S(8);
+  int x = on ? r.right - S(2) - d : r.left + S(2);
+  int y = r.top + (h - d) / 2;
+  HBRUSH kb = CreateSolidBrush(on ? CLR_TEXT : CLR_MUTED);
+  HPEN kp = CreatePen(PS_SOLID, 1, on ? CLR_TEXT : CLR_MUTED);
+  HGDIOBJ ob = SelectObject(dc, kb);
+  HGDIOBJ op = SelectObject(dc, kp);
+  Ellipse(dc, x, y, x + d, y + d);
   SelectObject(dc, ob);
-  MoveToEx(dc, cx, cy - rad - S(4), NULL);
-  LineTo(dc, cx, cy + S(1));
   SelectObject(dc, op);
-  DeleteObject(pen);
+  DeleteObject(kb);
+  DeleteObject(kp);
 }
 
 static void paint(HDC dc, RECT client) {
@@ -2329,10 +2321,12 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-  int icon_w = S(26);
-  set_rect(&A.rc_boot, ver.left - S(12) - icon_w, A.rc_header.top,
-      ver.left - S(12), A.rc_header.bottom);
-  draw_boot(dc, A.rc_boot, A.autostart);
+  int switch_w = S(36), switch_h = S(18);
+  int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows");
+  int startup_right = ver.left - S(12);
+  int startup_left = startup_right - (startup_label_w + S(8) + switch_w);
+  set_rect(&A.rc_boot, startup_left, A.rc_header.top, startup_right,
+      A.rc_header.bottom);
 
   int title_w = text_w(dc, A.f_title, APP_NAME);
   wchar_t state_label[96];
@@ -2403,6 +2397,18 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, state_label, state_text, A.f_chip, pill_ink,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
+  int sw_h = S(18), sw_w = S(36);
+  RECT sw = { A.rc_boot.right - sw_w,
+      A.rc_header.top + ((A.rc_header.bottom - A.rc_header.top) - sw_h) / 2,
+      A.rc_boot.right, 0 };
+  sw.bottom = sw.top + sw_h;
+  RECT sl = { A.rc_boot.left, A.rc_header.top, sw.left - S(8),
+              A.rc_header.bottom };
+  draw_str(dc, L"Start with Windows", sl, A.f_sub,
+      g_startup_hover ? CLR_TEXT : (A.autostart ? CLR_TEXT : CLR_MUTED),
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  draw_startup_switch(dc, sw, A.autostart, g_startup_hover);
+
   if (A.find_open) {
     fill_rect(dc, A.rc_find, A.b_panel2);
     flat_frame(dc, A.rc_find, CLR_BORDER);
@@ -2457,13 +2463,13 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, L"Delay", sr, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  fill_rect(dc, A.rc_loops, A.b_bg);
-  flat_frame(dc, A.rc_loops, CLR_BORDER);
-  fill_rect(dc, A.rc_seconds, A.b_bg);
+  fill_rect(dc, A.rc_loops, A.inf_opt ? A.b_panel : A.b_edit);
+  flat_frame(dc, A.rc_loops, A.inf_opt ? CLR_FAINT : CLR_BORDER);
+  fill_rect(dc, A.rc_seconds, A.b_edit);
   flat_frame(dc, A.rc_seconds, CLR_BORDER);
-  fill_rect(dc, A.rc_stop_mins, A.autostop_on ? A.b_bg : A.b_panel);
+  fill_rect(dc, A.rc_stop_mins, A.autostop_on ? A.b_edit : A.b_panel);
   flat_frame(dc, A.rc_stop_mins, A.autostop_on ? CLR_BORDER : CLR_FAINT);
-  fill_rect(dc, A.rc_stop_msgs, A.autostop_on ? A.b_bg : A.b_panel);
+  fill_rect(dc, A.rc_stop_msgs, A.autostop_on ? A.b_edit : A.b_panel);
   flat_frame(dc, A.rc_stop_msgs, A.autostop_on ? CLR_BORDER : CLR_FAINT);
 
   int hot_label_y = A.rc_hot_labels.top;
@@ -5070,10 +5076,9 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"The status badge is now a compact tinted pill with a state dot, "
-         L"click steps can run before the run, at the start of each loop or "
-         L"after each message, and the click editor, hotkey column and RUN "
-         L"spacing are cleaner.";
+  return L"Numeric fields now use one clean left-aligned input style with even "
+         L"padding, and the power icon is now a clear Start with Windows "
+         L"switch in the header.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6931,12 +6936,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       HWND ctl = (HWND)lParam;
       BOOL enabled = IsWindowEnabled(ctl);
       BOOL editor = ctl == A.text || ctl == A.find_edit;
+      BOOL numeric = ctl == A.edit_loops || ctl == A.edit_seconds ||
+          ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs;
       BOOL dimmed = (ctl == A.edit_loops && A.inf_opt) ||
           ((ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs) &&
            !A.autostop_on);
+      BOOL input = editor || numeric;
       SetTextColor(dc, enabled ? CLR_TEXT : CLR_FAINT);
-      SetBkColor(dc, editor ? CLR_EDIT : (dimmed ? CLR_PANEL : CLR_BG));
-      return (LRESULT)(editor ? A.b_edit : (dimmed ? A.b_panel : A.b_bg));
+      SetBkColor(dc, input ? (dimmed ? CLR_PANEL : CLR_EDIT)
+                           : (dimmed ? CLR_PANEL : CLR_BG));
+      return (LRESULT)(input ? (dimmed ? A.b_panel : A.b_edit)
+                             : (dimmed ? A.b_panel : A.b_bg));
     }
     case WM_DRAWITEM:
       draw_item((LPDRAWITEMSTRUCT)lParam);
@@ -7165,6 +7175,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
     case WM_MOUSEMOVE: {
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      BOOL over_boot = PtInRect(&A.rc_boot, pt) != 0;
+      if (over_boot != g_startup_hover) {
+        g_startup_hover = over_boot;
+        InvalidateRect(hwnd, &A.rc_boot, FALSE);
+      }
       const wchar_t *text = NULL;
       RECT anchor = { 0, 0, 0, 0 };
       wchar_t stats[512];
@@ -7203,6 +7218,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     }
     case WM_MOUSELEAVE:
+      if (g_startup_hover) {
+        g_startup_hover = FALSE;
+        InvalidateRect(hwnd, &A.rc_boot, FALSE);
+      }
       if (g_tip_owner == hwnd) tip_hide();
       break;
     case WM_SETCURSOR: {
