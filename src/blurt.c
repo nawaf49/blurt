@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.10.3"
+#define APP_VERSION    L"v1.10.4"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -54,13 +54,14 @@ enum {
   ID_INF, ID_EXPORT, ID_IMPORT, ID_PROGRESS, ID_UNIT, ID_GUTTER,
   ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME, ID_POOL,
   ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_FOCUS,
-  ID_CLICKS,
+  ID_CLICKS, ID_STOP_UNIT,
   ID_FIND = 200, ID_FIND_PREV, ID_FIND_NEXT, ID_FIND_CLOSE,
   ID_OPT_TRAY = 210, ID_OPT_AUTOSTOP = 213, ID_OPT_MINUTES, ID_OPT_MESSAGES
 };
 
 #define HIST_MAX 40
-#define PROFILES_VERSION  L"BLURTPROFILES3"
+#define PROFILES_VERSION  L"BLURTPROFILES4"
+#define PROFILES_VERSION3 L"BLURTPROFILES3"
 #define PROFILES_VERSION2 L"BLURTPROFILES2"
 #define PROFILES_VERSION1 L"BLURTPROFILES1"
 #define CLICK_MAX 32
@@ -112,6 +113,7 @@ typedef struct {
   HWND btn_clicks;
   HWND chk_tray, chk_autostop;
   HWND edit_stop_mins, edit_stop_msgs;
+  HWND stop_unit;
   HWND find_edit, find_prev, find_next, find_close;
   HWND unit, unit_popup, order_popup, progress;
   HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
@@ -121,7 +123,7 @@ typedef struct {
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
   RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
   RECT rc_focus, rc_clicks;
-  RECT rc_tray, rc_autostop, rc_stop_mins, rc_stop_msgs;
+  RECT rc_tray, rc_autostop, rc_stop_mins, rc_stop_unit, rc_stop_msgs;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint, rc_hot_group, rc_hot_labels;
   int hover_ctl;
@@ -137,7 +139,7 @@ typedef struct {
   BOOL hot_start_ok, hot_stop_ok, hot_pause_ok, hot_resume_ok;
   wchar_t hot_start_label[64], hot_stop_label[64];
   wchar_t hot_pause_label[64], hot_resume_label[64];
-  int capture, unit_index, unit_hover;
+  int capture, unit_index, unit_hover, stop_unit_hover;
   BOOL compact, progress_marquee, syncing_loops, syncing_stop;
   int progress_pos;
   int order_index, order_hover;
@@ -149,7 +151,7 @@ typedef struct {
   DWORD focus_pid;
   BOOL tray, cue_sound, cue_flash;
   BOOL autostop_on;
-  int autostop_mins, autostop_msgs;
+  int autostop_mins, autostop_unit, autostop_msgs;
   wchar_t *hist[HIST_MAX], *redo[HIST_MAX], *hist_last;
   int hist_n, redo_n;
   BOOL hist_suspend;
@@ -185,7 +187,7 @@ typedef struct {
   int p_loops, p_unit, p_order;
   BOOL p_infinite, p_paste, p_jitter, p_shift_enter, p_focus_lock;
   BOOL p_autostop_on;
-  int p_autostop_mins, p_autostop_msgs;
+  int p_autostop_mins, p_autostop_unit, p_autostop_msgs;
   BOOL p_click_on;
   int p_click_unit, p_click_when, p_click_count;
   ClickStep p_clicks[CLICK_MAX];
@@ -195,6 +197,7 @@ typedef struct {
 static App A;
 static HANDLE app_mutex;
 static BOOL unit_popup_ready;
+static int unit_popup_kind;
 static BOOL focus_to_unit;
 static BOOL editor_scroll_shown = TRUE;
 static int cleanup_ticks;
@@ -1213,6 +1216,10 @@ static void refresh_run_options(void) {
   if (A.chk_autostop) InvalidateRect(A.chk_autostop, NULL, TRUE);
   if (A.edit_stop_mins) EnableWindow(A.edit_stop_mins, A.autostop_on);
   if (A.edit_stop_msgs) EnableWindow(A.edit_stop_msgs, A.autostop_on);
+  if (A.stop_unit) {
+    EnableWindow(A.stop_unit, A.autostop_on);
+    InvalidateRect(A.stop_unit, NULL, TRUE);
+  }
   refresh_click_label();
 }
 
@@ -1381,6 +1388,7 @@ static void apply_fonts(void) {
   SendMessageW(A.edit_loops, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.edit_seconds, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.unit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.stop_unit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.chk_inf, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_order, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.btn_typing, WM_SETFONT, (WPARAM)A.f_body, TRUE);
@@ -1609,6 +1617,7 @@ static void create_tips(void) {
   tip_register(A.btn_pool, A.pool_tip);
   tip_register(A.btn_hot_pause, L"Pause an active run");
   tip_register(A.btn_hot_resume, L"Resume a paused run");
+  tip_register(A.chk_inf, L"Loop forever until you press Stop, or until an auto-stop limit is reached");
   tip_register(A.btn_order, L"Send order: Sequential, Random, or Shuffle without repeats");
   tip_register(A.btn_typing, L"Type simulated keystrokes, or paste each line from the clipboard");
   tip_register(A.chk_jitter, L"Randomize each pass delay between 0 and the Delay value");
@@ -1616,8 +1625,9 @@ static void create_tips(void) {
   tip_register(A.chk_focus, L"Pause automatically when the focus leaves the window a run started in");
   tip_register(A.btn_clicks, L"Run an ordered list of coordinate clicks before typing starts");
   tip_register(A.chk_tray, L"Hide to the system tray when minimized or closed, keeping hotkeys active");
-  tip_register(A.chk_autostop, L"Stop a run automatically after a set number of minutes or messages");
-  tip_register(A.edit_stop_mins, L"Auto-stop after this many minutes; 0 ignores the time limit");
+  tip_register(A.chk_autostop, L"Stop a run automatically after a set time or number of messages");
+  tip_register(A.edit_stop_mins, L"Auto-stop after this many time units; 0 ignores the time limit");
+  tip_register(A.stop_unit, L"Choose the time unit used by the auto-stop limit");
   tip_register(A.edit_stop_msgs, L"Auto-stop after this many messages; 0 ignores the message limit");
   tip_register(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
 }
@@ -1671,6 +1681,8 @@ static void create_controls(HWND hwnd) {
   A.edit_stop_mins = CreateWindowExW(0, L"EDIT", L"0",
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MINUTES, inst, NULL);
+  A.stop_unit = CreateWindowExW(0, L"BUTTON", UNIT_NAMES[1], style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_STOP_UNIT, inst, NULL);
   A.edit_stop_msgs = CreateWindowExW(0, L"EDIT", L"0",
       WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MESSAGES, inst, NULL);
@@ -1836,18 +1848,20 @@ static void layout(void) {
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
   int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(28);
   int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
-  int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(34);
+  int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(26);
   int after_w = text_w(mdc, A.f_sub, L"after");
-  int min_w = text_w(mdc, A.f_sub, L"min");
   int msgs_w = text_w(mdc, A.f_sub, L"msgs");
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
-  int stop_mins_w = S(46);
-  int stop_msgs_w = S(50);
+  int stop_val_w = A.compact ? S(42) : S(44);
+  int row3_sep = A.compact ? S(14) : S(18);
+  int row4_sep = A.compact ? S(12) : S(14);
+  int row4_gap = S(5);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
-  int row3_w = focus_w + click_w + gap2;
-  int row4_w = tray_w + gap2 + auto_w + S(10) + after_w + S(8) +
-      stop_mins_w + S(6) + min_w + S(12) + stop_msgs_w + S(6) + msgs_w;
+  int row3_w = focus_w + row3_sep + click_w;
+  int autostop_w = auto_w + S(6) + after_w + row4_gap + stop_val_w +
+      row4_gap + unit_w + S(6) + stop_val_w + row4_gap + msgs_w;
+  int row4_w = autostop_w + row4_sep + tray_w;
   int run_w = A.compact ? S(262) : S(320);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
   if (run_w < run_needed) run_w = run_needed;
@@ -1955,14 +1969,17 @@ static void layout(void) {
       chk_w, field_h, TRUE);
 
   int ry = fy + field_h + row_gap;
+  int row2_spare = run_w - (order_w + type_w + jit_w + shift_w);
+  int row2_gap = row2_spare / 3;
+  if (row2_gap < gap2) row2_gap = gap2;
   set_rect(&A.rc_order, A.rc_msg.left, ry,
       A.rc_msg.left + order_w, ry + field_h);
-  set_rect(&A.rc_typing, A.rc_order.right + gap2, ry,
-      A.rc_order.right + gap2 + type_w, ry + field_h);
-  set_rect(&A.rc_jitter, A.rc_typing.right + gap2, ry,
-      A.rc_typing.right + gap2 + jit_w, ry + field_h);
-  set_rect(&A.rc_shift, A.rc_jitter.right + gap2, ry,
-      A.rc_jitter.right + gap2 + shift_w, ry + field_h);
+  set_rect(&A.rc_typing, A.rc_order.right + row2_gap, ry,
+      A.rc_order.right + row2_gap + type_w, ry + field_h);
+  set_rect(&A.rc_jitter, A.rc_typing.right + row2_gap, ry,
+      A.rc_typing.right + row2_gap + jit_w, ry + field_h);
+  set_rect(&A.rc_shift, A.rc_jitter.right + row2_gap, ry,
+      A.rc_jitter.right + row2_gap + shift_w, ry + field_h);
   MoveWindow(A.btn_order, A.rc_order.left, A.rc_order.top,
       A.rc_order.right - A.rc_order.left, A.rc_order.bottom - A.rc_order.top, TRUE);
   MoveWindow(A.btn_typing, A.rc_typing.left, A.rc_typing.top,
@@ -1975,30 +1992,35 @@ static void layout(void) {
   int ry2 = ry + field_h + row_gap;
   set_rect(&A.rc_focus, A.rc_msg.left, ry2,
       A.rc_msg.left + focus_w, ry2 + field_h);
-  set_rect(&A.rc_clicks, A.rc_focus.right + gap2, ry2,
-      A.rc_focus.right + gap2 + click_w, ry2 + field_h);
+  set_rect(&A.rc_clicks, A.rc_focus.right + row3_sep, ry2,
+      A.rc_focus.right + row3_sep + click_w, ry2 + field_h);
   MoveWindow(A.chk_focus, A.rc_focus.left, A.rc_focus.top,
       A.rc_focus.right - A.rc_focus.left, A.rc_focus.bottom - A.rc_focus.top, TRUE);
   MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
       A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
 
   int ry3 = ry2 + field_h + row_gap;
-  set_rect(&A.rc_tray, A.rc_msg.left, ry3,
-      A.rc_msg.left + tray_w, ry3 + field_h);
+  set_rect(&A.rc_tray, A.rc_msg.right - tray_w, ry3,
+      A.rc_msg.right, ry3 + field_h);
   MoveWindow(A.chk_tray, A.rc_tray.left, A.rc_tray.top,
       A.rc_tray.right - A.rc_tray.left, A.rc_tray.bottom - A.rc_tray.top, TRUE);
 
-  set_rect(&A.rc_autostop, A.rc_tray.right + gap2, ry3,
-      A.rc_tray.right + gap2 + auto_w, ry3 + field_h);
-  int mins_x = A.rc_autostop.right + S(10) + after_w + S(8);
-  set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_mins_w, ry3 + field_h);
-  int msgs_x = A.rc_stop_mins.right + S(6) + min_w + S(12);
-  set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_msgs_w, ry3 + field_h);
+  set_rect(&A.rc_autostop, A.rc_msg.left, ry3,
+      A.rc_msg.left + auto_w, ry3 + field_h);
+  int mins_x = A.rc_autostop.right + S(6) + after_w + row4_gap;
+  set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
+  int stop_unit_x = A.rc_stop_mins.right + row4_gap;
+  set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
+  int msgs_x = A.rc_stop_unit.right + S(6);
+  set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
   MoveWindow(A.edit_stop_mins, A.rc_stop_mins.left + 1, A.rc_stop_mins.top + 1,
       A.rc_stop_mins.right - A.rc_stop_mins.left - 2,
       A.rc_stop_mins.bottom - A.rc_stop_mins.top - 2, TRUE);
+  MoveWindow(A.stop_unit, A.rc_stop_unit.left, A.rc_stop_unit.top,
+      A.rc_stop_unit.right - A.rc_stop_unit.left,
+      A.rc_stop_unit.bottom - A.rc_stop_unit.top, TRUE);
   MoveWindow(A.edit_stop_msgs, A.rc_stop_msgs.left + 1, A.rc_stop_msgs.top + 1,
       A.rc_stop_msgs.right - A.rc_stop_msgs.left - 2,
       A.rc_stop_msgs.bottom - A.rc_stop_msgs.top - 2, TRUE);
@@ -2439,18 +2461,13 @@ static void paint(HDC dc, RECT client) {
   RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
                  A.rc_msg.top + S(2) + gl };
   draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT after = { A.rc_autostop.right + S(10), A.rc_stop_mins.top,
-                 A.rc_stop_mins.left - S(8), A.rc_stop_mins.bottom };
+  RECT after = { A.rc_autostop.right + S(6), A.rc_stop_mins.top,
+                 A.rc_stop_mins.left - S(5), A.rc_stop_mins.bottom };
   draw_str(dc, L"after", after, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT minl = { A.rc_stop_mins.right + S(6), A.rc_stop_mins.top,
-                A.rc_stop_msgs.left - S(12), A.rc_stop_mins.bottom };
-  draw_str(dc, L"min", minl, A.f_sub,
-      A.autostop_on ? CLR_MUTED : CLR_FAINT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT msgsl = { A.rc_stop_msgs.right + S(6), A.rc_stop_msgs.top,
-                 A.rc_msg.right, A.rc_stop_msgs.bottom };
+                 A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
   draw_str(dc, L"msgs", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -2712,17 +2729,21 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     return;
   }
 
-  if (d->CtlID == ID_UNIT) {
-    fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
-    flat_frame(dc, d->rcItem, CLR_BORDER);
+  if (d->CtlID == ID_UNIT || d->CtlID == ID_STOP_UNIT) {
+    BOOL stop = d->CtlID == ID_STOP_UNIT;
+    BOOL dim = stop && !A.autostop_on;
+    int ui = stop ? A.autostop_unit : A.unit_index;
+    if (ui < 0) ui = 0;
+    if (ui > 5) ui = 5;
+    fill_rect(dc, d->rcItem, dim ? A.b_panel : (pressed ? A.b_panel : A.b_panel2));
+    flat_frame(dc, d->rcItem, dim ? CLR_FAINT : CLR_BORDER);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
                 d->rcItem.right - S(18), d->rcItem.bottom };
-    int ui = A.unit_index < 0 ? 0 : (A.unit_index > 5 ? 5 : A.unit_index);
-    draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, CLR_TEXT,
+    draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, dim ? CLR_FAINT : CLR_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), CLR_MUTED);
+    HPEN pen = CreatePen(PS_SOLID, S(1), dim ? CLR_FAINT : CLR_MUTED);
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -3096,6 +3117,7 @@ static BOOL pool_add_raw(int id, const wchar_t *name, const wchar_t *text) {
   Pool *p = &g_pools[g_pool_count];
   ZeroMemory(p, sizeof(*p));
   p->id = id > 0 ? id : g_next_pool_id++;
+  p->p_autostop_unit = 1;
   p->name = _wcsdup(name && name[0] ? name : L"Pool");
   p->text = _wcsdup(text ? text : L"");
   p->dirty = FALSE;
@@ -3150,6 +3172,7 @@ static void profile_store(Pool *p) {
   p->p_focus_lock = A.focus_lock;
   p->p_autostop_on = A.autostop_on;
   p->p_autostop_mins = A.autostop_mins;
+  p->p_autostop_unit = A.autostop_unit;
   p->p_autostop_msgs = A.autostop_msgs;
   p->p_click_on = g_click_on;
   p->p_click_unit = g_click_unit;
@@ -3175,6 +3198,7 @@ static void profile_apply(Pool *p) {
   A.focus_lock = p->p_focus_lock;
   A.autostop_on = p->p_autostop_on;
   A.autostop_mins = clamp_i(p->p_autostop_mins, 0, 100000);
+  A.autostop_unit = clamp_i(p->p_autostop_unit, 0, 5);
   A.autostop_msgs = clamp_i(p->p_autostop_msgs, 0, 100000000);
   A.syncing_stop = TRUE;
   if (A.edit_stop_mins) {
@@ -3188,6 +3212,7 @@ static void profile_apply(Pool *p) {
     SetWindowTextW(A.edit_stop_msgs, buf);
   }
   A.syncing_stop = FALSE;
+  if (A.stop_unit) SetWindowTextW(A.stop_unit, UNIT_NAMES[A.autostop_unit]);
   if (A.edit_seconds) {
     wchar_t buf[32];
     StringCchCopyW(buf, 32, p->p_seconds[0] ? p->p_seconds : L"0");
@@ -3256,6 +3281,8 @@ static void profiles_save(void) {
     wb_puts(&b, L"\t");
     wb_num(&b, p->p_click_count);
     wb_puts(&b, L"\t");
+    wb_num(&b, p->p_autostop_unit);
+    wb_puts(&b, L"\t");
     wb_puts(&b, p->p_seconds[0] ? p->p_seconds : L"0");
     for (int s = 0; s < p->p_click_count && s < CLICK_MAX; s++) {
       ClickStep *c = &p->p_clicks[s];
@@ -3288,8 +3315,11 @@ static void profiles_load(void) {
   const wchar_t *p = data;
   int ver = 0;
   if (wcsncmp(p, PROFILES_VERSION, wcslen(PROFILES_VERSION)) == 0) {
-    ver = 3;
+    ver = 4;
     p += wcslen(PROFILES_VERSION);
+  } else if (wcsncmp(p, PROFILES_VERSION3, wcslen(PROFILES_VERSION3)) == 0) {
+    ver = 3;
+    p += wcslen(PROFILES_VERSION3);
   } else if (wcsncmp(p, PROFILES_VERSION2, wcslen(PROFILES_VERSION2)) == 0) {
     ver = 2;
     p += wcslen(PROFILES_VERSION2);
@@ -3307,8 +3337,8 @@ static void profiles_load(void) {
     if (end == p) break;
     p = end;
     if (*p == L'\t') p++;
-    long vals[15];
-    int nvals = ver == 3 ? 15 : (ver == 2 ? 14 : 6);
+    long vals[16];
+    int nvals = ver == 4 ? 16 : (ver == 3 ? 15 : (ver == 2 ? 14 : 6));
     BOOL ok = TRUE;
     for (int i = 0; i < nvals; i++) {
       vals[i] = wcstol(p, &end, 10);
@@ -3326,7 +3356,7 @@ static void profiles_load(void) {
     int stepn = 0;
     if (ver >= 2) {
       if (*p == L'\t') p++;
-      int want = clamp_i((int)vals[ver == 3 ? 14 : 13], 0, CLICK_MAX);
+      int want = clamp_i((int)vals[ver >= 3 ? 14 : 13], 0, CLICK_MAX);
       for (int i = 0; i < want; i++) {
         if (!*p || *p == L'\r' || *p == L'\n') break;
         ClickStep c;
@@ -3370,10 +3400,11 @@ static void profiles_load(void) {
         pool->p_focus_lock = vals[7] != 0;
         pool->p_autostop_on = vals[8] != 0;
         pool->p_autostop_mins = clamp_i((int)vals[9], 0, 100000);
+        pool->p_autostop_unit = ver >= 4 ? clamp_i((int)vals[15], 0, 5) : 1;
         pool->p_autostop_msgs = clamp_i((int)vals[10], 0, 100000000);
         pool->p_click_on = vals[11] != 0;
         pool->p_click_unit = clamp_i((int)vals[12], 0, 1);
-        pool->p_click_when = ver == 3 ? clamp_i((int)vals[13], 0, 2) : 0;
+        pool->p_click_when = ver >= 3 ? clamp_i((int)vals[13], 0, 2) : 0;
         pool->p_click_count = stepn;
         if (stepn > 0)
           memcpy(pool->p_clicks, steps, (size_t)stepn * sizeof(ClickStep));
@@ -3382,6 +3413,7 @@ static void profiles_load(void) {
         pool->p_focus_lock = A.focus_lock;
         pool->p_autostop_on = A.autostop_on;
         pool->p_autostop_mins = A.autostop_mins;
+        pool->p_autostop_unit = A.autostop_unit;
         pool->p_autostop_msgs = A.autostop_msgs;
         pool->p_click_on = g_click_on;
         pool->p_click_unit = g_click_unit;
@@ -3575,6 +3607,7 @@ static void pool_create(const wchar_t *name, BOOL make_current) {
   Pool *p = &g_pools[g_pool_count];
   ZeroMemory(p, sizeof(*p));
   p->id = g_next_pool_id++;
+  p->p_autostop_unit = 1;
   p->name = _wcsdup(name && name[0] ? name : L"Pool");
   p->text = _wcsdup(L"");
   p->dirty = FALSE;
@@ -3676,6 +3709,7 @@ static void pool_duplicate(int idx) {
     dst->p_focus_lock = src->p_focus_lock;
     dst->p_autostop_on = src->p_autostop_on;
     dst->p_autostop_mins = src->p_autostop_mins;
+    dst->p_autostop_unit = src->p_autostop_unit;
     dst->p_autostop_msgs = src->p_autostop_msgs;
     dst->p_click_on = src->p_click_on;
     dst->p_click_unit = src->p_click_unit;
@@ -4480,12 +4514,14 @@ static void load_settings(void) {
   A.cue_flash = TRUE;
   A.autostop_on = GetPrivateProfileIntW(L"ui", L"autostop_on", 0, ini) != 0;
   A.autostop_mins = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_mins", 0, ini), 0, 100000);
+  A.autostop_unit = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_unit", 1, ini), 0, 5);
   A.autostop_msgs = clamp_i((int)GetPrivateProfileIntW(L"ui", L"autostop_msgs", 0, ini), 0, 100000000);
   A.syncing_stop = TRUE;
   StringCchPrintfW(buf, 128, L"%d", A.autostop_mins);
   SetWindowTextW(A.edit_stop_mins, buf);
   StringCchPrintfW(buf, 128, L"%d", A.autostop_msgs);
   SetWindowTextW(A.edit_stop_msgs, buf);
+  SetWindowTextW(A.stop_unit, UNIT_NAMES[A.autostop_unit]);
   A.syncing_stop = FALSE;
   A.autostart = autostart_sync();
   refresh_run_options();
@@ -4562,6 +4598,8 @@ static void save_settings(void) {
   WritePrivateProfileStringW(L"ui", L"autostop_on", A.autostop_on ? L"1" : L"0", ini);
   StringCchPrintfW(buf, 128, L"%d", A.autostop_mins);
   WritePrivateProfileStringW(L"ui", L"autostop_mins", buf, ini);
+  StringCchPrintfW(buf, 128, L"%d", A.autostop_unit);
+  WritePrivateProfileStringW(L"ui", L"autostop_unit", buf, ini);
   StringCchPrintfW(buf, 128, L"%d", A.autostop_msgs);
   WritePrivateProfileStringW(L"ui", L"autostop_msgs", buf, ini);
   click_settings_save(ini);
@@ -4612,25 +4650,45 @@ static int unit_row_at(HWND h, int y) {
   return idx >= 0 && idx <= 5 ? idx : -1;
 }
 
+static int unit_popup_index(void) {
+  return unit_popup_kind ? A.autostop_unit : A.unit_index;
+}
+
+static int *unit_hover_slot(void) {
+  return unit_popup_kind ? &A.stop_unit_hover : &A.unit_hover;
+}
+
+static HWND unit_popup_control(void) {
+  return unit_popup_kind ? A.stop_unit : A.unit;
+}
+
 static void close_unit_popup(void) {
   HWND h = A.unit_popup;
   if (!h) return;
+  HWND ctl = unit_popup_control();
   A.unit_popup = NULL;
   unit_popup_ready = FALSE;
   focus_to_unit = TRUE;
   DestroyWindow(h);
   focus_to_unit = FALSE;
-  if (A.unit && IsWindowVisible(A.unit)) SetFocus(A.unit);
+  if (ctl && IsWindowVisible(ctl)) SetFocus(ctl);
 }
 
 static void choose_unit(int idx) {
   if (idx < 0 || idx > 5) return;
-  A.unit_index = idx;
-  SetWindowTextW(A.unit, UNIT_NAMES[idx]);
+  HWND ctl = unit_popup_control();
+  if (unit_popup_kind) A.autostop_unit = idx;
+  else A.unit_index = idx;
+  if (ctl) {
+    SetWindowTextW(ctl, UNIT_NAMES[idx]);
+    InvalidateRect(ctl, NULL, TRUE);
+  }
   save_settings();
-  InvalidateRect(A.unit, NULL, TRUE);
   wchar_t msg[96];
-  StringCchPrintfW(msg, 96, L"Delay unit set to %s.", UNIT_NAMES[idx]);
+  if (unit_popup_kind)
+    StringCchPrintfW(msg, 96, L"Auto-stop unit set to %s.", UNIT_NAMES[idx]);
+  else
+    StringCchPrintfW(msg, 96, L"Delay unit set to %s.", UNIT_NAMES[idx]);
   set_status(msg, TONE_MUTED);
   close_unit_popup();
 }
@@ -4645,16 +4703,18 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       fill_rect(dc, rc, A.b_panel);
       flat_frame(dc, rc, CLR_BORDER);
       int row_h = unit_row_height();
+      int cur = unit_popup_index();
+      int hov = *unit_hover_slot();
       for (int i = 0; i < 6; i++) {
         RECT r = { 1, 1 + i * row_h, rc.right - 1, 1 + (i + 1) * row_h };
-        if (i == A.unit_hover) fill_rect(dc, r, A.b_panel2);
-        if (i == A.unit_index) {
+        if (i == hov) fill_rect(dc, r, A.b_panel2);
+        if (i == cur) {
           RECT bar = { r.left, r.top + S(3), r.left + S(2), r.bottom - S(3) };
           fill_rect(dc, bar, A.b_accent);
         }
         RECT tr = { r.left + S(10), r.top, r.right - S(6), r.bottom };
         draw_str(dc, UNIT_NAMES[i], tr, A.f_body,
-            i == A.unit_index ? CLR_TEXT : CLR_MUTED,
+            i == cur ? CLR_TEXT : CLR_MUTED,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if (i < 5)
           hline(dc, r.left + S(8), r.bottom, r.right - r.left - S(16), CLR_BORDER);
@@ -4664,8 +4724,9 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     }
     case WM_MOUSEMOVE: {
       int idx = unit_row_at(hwnd, GET_Y_LPARAM(lp));
-      if (idx != A.unit_hover) {
-        A.unit_hover = idx;
+      int *hov = unit_hover_slot();
+      if (idx != *hov) {
+        *hov = idx;
         InvalidateRect(hwnd, NULL, FALSE);
       }
       return 0;
@@ -4681,16 +4742,17 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       return 0;
     }
     case WM_KEYDOWN: {
-      int idx = A.unit_hover;
+      int *hov = unit_hover_slot();
+      int idx = *hov;
       if (wp == VK_UP) idx = idx <= 0 ? 5 : idx - 1;
       else if (wp == VK_DOWN) idx = idx >= 5 ? 0 : idx + 1;
       else if (wp == VK_HOME) idx = 0;
       else if (wp == VK_END) idx = 5;
-      else if (wp == VK_RETURN) { choose_unit(A.unit_hover); return 0; }
+      else if (wp == VK_RETURN) { choose_unit(*hov); return 0; }
       else if (wp == VK_ESCAPE) { close_unit_popup(); return 0; }
       else return 0;
-      if (idx != A.unit_hover) {
-        A.unit_hover = idx;
+      if (idx != *hov) {
+        *hov = idx;
         InvalidateRect(hwnd, NULL, FALSE);
       }
       return 0;
@@ -4709,11 +4771,19 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void open_unit_popup(void) {
-  if (A.unit_popup) { close_unit_popup(); return; }
+static void open_unit_popup(int kind) {
+  if (A.unit_popup) {
+    BOOL same = unit_popup_kind == kind;
+    close_unit_popup();
+    if (same) return;
+  }
   close_choice_popup();
+  close_pool_popup();
+  unit_popup_kind = kind ? 1 : 0;
+  HWND ctl = unit_popup_control();
+  if (!ctl) return;
   RECT b, wa;
-  GetWindowRect(A.unit, &b);
+  GetWindowRect(ctl, &b);
   work_area(&wa);
   int row_h = unit_row_height();
   int w = b.right - b.left;
@@ -4725,7 +4795,7 @@ static void open_unit_popup(void) {
       L"BlurtUnitPopup", L"", WS_POPUP, x, y, w, h, A.hwnd, NULL,
       GetModuleHandleW(NULL), NULL);
   if (!A.unit_popup) return;
-  A.unit_hover = A.unit_index;
+  *unit_hover_slot() = unit_popup_index();
   unit_popup_ready = FALSE;
   ShowWindow(A.unit_popup, SW_SHOW);
   SetFocus(A.unit_popup);
@@ -5076,9 +5146,9 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Numeric fields now use one clean left-aligned input style with even "
-         L"padding, and the power icon is now a clear Start with Windows "
-         L"switch in the header.";
+  return L"Auto-stop now uses the same Seconds-to-Years time unit menu as "
+         L"Delay, hover Infinite for a quick explanation, and the RUN panel "
+         L"is arranged in four clean, evenly aligned rows.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6221,8 +6291,10 @@ static void run_guard_tick(void) {
 
   if (A.autostop_on && !A.autostop_hit) {
     BOOL hit = FALSE;
-    if (A.autostop_mins > 0 &&
-        GetTickCount64() - A.run_start >= (ULONGLONG)A.autostop_mins * 60000ULL)
+    int unit = clamp_i(A.autostop_unit, 0, 5);
+    double limit_ms = (double)A.autostop_mins * UNIT_SECONDS[unit] * 1000.0;
+    if (A.autostop_mins > 0 && limit_ms > 0.0 &&
+        (double)(GetTickCount64() - A.run_start) >= limit_ms)
       hit = TRUE;
     if (A.autostop_msgs > 0 && run_messages_done() >= A.autostop_msgs)
       hit = TRUE;
@@ -7069,7 +7141,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           open_choice_popup(2, A.btn_typing);
           break;
         case ID_UNIT:
-          open_unit_popup();
+          open_unit_popup(0);
+          break;
+        case ID_STOP_UNIT:
+          open_unit_popup(1);
           break;
         case ID_POOL:
           open_pool_popup();
