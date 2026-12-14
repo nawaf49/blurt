@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.0"
+#define APP_VERSION    L"v1.11.1"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -370,19 +370,6 @@ static void draw_str(HDC dc, const wchar_t *s, RECT r, HFONT f, COLORREF c, UINT
   SelectObject(dc, of);
 }
 
-/* Tight tracking gives the wordmark a deliberate logo feel instead of
-   default-looking UI text. */
-static void draw_str_track(HDC dc, const wchar_t *s, RECT r, HFONT f,
-    COLORREF c, UINT flags, int extra) {
-  HGDIOBJ of = SelectObject(dc, f);
-  int old = SetTextCharacterExtra(dc, extra);
-  SetTextColor(dc, c);
-  SetBkMode(dc, TRANSPARENT);
-  DrawTextW(dc, s, -1, &r, flags | DT_NOPREFIX);
-  SetTextCharacterExtra(dc, old);
-  SelectObject(dc, of);
-}
-
 static int text_w(HDC dc, HFONT f, const wchar_t *s) {
   HGDIOBJ of = SelectObject(dc, f);
   SIZE sz = {0, 0};
@@ -564,6 +551,58 @@ static void fill_circle(HDC dc, RECT r, COLORREF color) {
   DeleteObject(p);
   DeleteObject(b);
   ss_end(&c);
+}
+
+/* The wordmark is plain text: heavy, tightly tracked and filled with a subtle
+   top-to-bottom accent gradient. Drawing it through the supersampling canvas
+   keeps the glyph edges smooth at every display scale. */
+static void draw_wordmark(HDC dc, RECT r, HFONT f, int extra, BOOL hover) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  SsCanvas c;
+  BOOL ss = ss_begin(&c, dc, r, 4);
+  HDC target = ss ? c.mem : dc;
+  int s = ss ? c.scale : 1;
+  HFONT use = f;
+  LOGFONTW lf;
+  if (ss && GetObjectW(f, sizeof(lf), &lf)) {
+    lf.lfHeight *= s;
+    lf.lfWidth *= s;
+    use = CreateFontIndirectW(&lf);
+  }
+  if (!use) use = f;
+
+  HGDIOBJ of = SelectObject(target, use);
+  int old_extra = SetTextCharacterExtra(target, extra * s);
+  SetBkMode(target, TRANSPARENT);
+  TEXTMETRICW tm;
+  GetTextMetricsW(target, &tm);
+  int text_top = (h * s - (int)tm.tmHeight) / 2;
+  if (text_top < 0) text_top = 0;
+
+  int saved = SaveDC(target);
+  BeginPath(target);
+  TextOutW(target, 0, text_top, APP_NAME, (int)wcslen(APP_NAME));
+  EndPath(target);
+
+  COLORREF top = hover ? mix_color(CLR_TEXT, CLR_ACCENT, 22) : CLR_TEXT;
+  COLORREF bottom = hover ? mix_color(CLR_TEXT, CLR_ACCENT, 80)
+                          : mix_color(CLR_TEXT, CLR_ACCENT, 48);
+  int gh = (int)tm.tmHeight;
+  if (SelectClipPath(target, RGN_AND)) {
+    for (int y = 0; y < gh; y++) {
+      int pct = gh > 1 ? y * 100 / (gh - 1) : 0;
+      RECT row = { 0, text_top + y, w * s, text_top + y + 1 };
+      HBRUSH b = CreateSolidBrush(mix_color(top, bottom, pct));
+      FillRect(target, &row, b);
+      DeleteObject(b);
+    }
+  }
+  RestoreDC(target, saved);
+  SetTextCharacterExtra(target, old_extra);
+  SelectObject(target, of);
+  if (use != f) DeleteObject(use);
+  if (ss) ss_end(&c);
 }
 
 static COLORREF status_color(int tone) {
@@ -1566,7 +1605,7 @@ static void apply_fonts(void) {
                        A.edit_stop_msgs };
   for (int i = 0; i < 4; i++) {
     SendMessageW(numerics[i], EM_SETMARGINS,
-        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(9), S(9)));
+        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
     SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
   }
   if (A.find_edit) SendMessageW(A.find_edit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
@@ -1943,7 +1982,9 @@ static void layout(void) {
       return;
     }
   }
-  A.compact = H < S(520);
+  /* At the very minimum height the dense (compact) arrangement is the only one
+     that fits an editor plus the RUN card without overlap. */
+  A.compact = H <= S(520);
   int m = A.compact ? S(12) : S(16);
   int gap = A.compact ? S(10) : S(14);
   int outer = A.compact ? S(6) : S(8);
@@ -2012,21 +2053,21 @@ static void layout(void) {
   int jit_w = text_w(mdc, A.f_sub, L"Jitter") + S(34);
   int shift_w = text_w(mdc, A.f_sub, L"Shift+Enter") + S(34);
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
-  int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(28);
+  int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(42);
   int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
   int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(26);
   int after_w = text_w(mdc, A.f_sub, L"after");
   int msgs_w = text_w(mdc, A.f_sub, L"msgs");
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
-  int stop_val_w = A.compact ? S(42) : S(44);
+  int stop_val_w = A.compact ? S(46) : S(48);
   int row3_sep = A.compact ? S(14) : S(18);
-  int row4_sep = A.compact ? S(12) : S(14);
-  int row4_gap = S(5);
+  int row4_sep = A.compact ? S(14) : S(18);
+  int row4_gap = S(7);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
-  int autostop_w = auto_w + S(6) + after_w + row4_gap + stop_val_w +
-      row4_gap + unit_w + S(6) + stop_val_w + row4_gap + msgs_w;
+  int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
+      row4_gap + unit_w + S(8) + stop_val_w + row4_gap + msgs_w;
   int row4_w = autostop_w + row4_sep + tray_w;
   int run_w = A.compact ? S(262) : S(320);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
@@ -2173,11 +2214,11 @@ static void layout(void) {
 
   set_rect(&A.rc_autostop, A.rc_msg.left, ry3,
       A.rc_msg.left + auto_w, ry3 + field_h);
-  int mins_x = A.rc_autostop.right + S(6) + after_w + row4_gap;
+  int mins_x = A.rc_autostop.right + S(8) + after_w + row4_gap;
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
   set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
-  int msgs_x = A.rc_stop_unit.right + S(6);
+  int msgs_x = A.rc_stop_unit.right + S(8);
   set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
@@ -2493,28 +2534,16 @@ static void paint(HDC dc, RECT client) {
   hline(dc, A.rc_header.left, A.rc_header.bottom - 1,
         A.rc_header.right - A.rc_header.left, CLR_BORDER);
 
-  int header_mid = A.rc_header.top +
-      (A.rc_header.bottom - A.rc_header.top) / 2;
-  int mark_d = A.compact ? S(17) : S(20);
-  RECT mark = { A.rc_header.left, header_mid - mark_d / 2,
-                A.rc_header.left + mark_d, header_mid - mark_d / 2 + mark_d };
-  round_panel(dc, mark, S(5), CLR_ACCENT, CLR_ACCENT);
-  draw_str(dc, L"B", mark, A.f_title, CLR_TEXT,
-      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  A.rc_logo = mark;
-
-  int title_x = mark.right + S(8);
+  int title_x = A.rc_header.left;
   int title_track = -S(1);
   int title_w = text_w_track(dc, A.f_title, APP_NAME, title_track);
   RECT title = { title_x, A.rc_header.top, title_x + title_w,
                  A.rc_header.bottom };
   A.rc_title = title;
+  A.rc_logo = title;
   int cap_center = text_cap_center(dc, A.f_title, title.top,
       title.bottom - title.top, APP_NAME);
-  COLORREF title_ink = g_title_hover
-      ? mix_color(CLR_TEXT, CLR_ACCENT, 55) : CLR_TEXT;
-  draw_str_track(dc, APP_NAME, title, A.f_title, title_ink,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE, title_track);
+  draw_wordmark(dc, title, A.f_title, title_track, g_title_hover);
   if (g_title_hover) {
     int ul_y = A.rc_header.bottom - S(8);
     hline(dc, title.left, ul_y, title.right - title.left,
@@ -2646,12 +2675,12 @@ static void paint(HDC dc, RECT client) {
   RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
                  A.rc_msg.top + S(2) + gl };
   draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT after = { A.rc_autostop.right + S(6), A.rc_stop_mins.top,
-                 A.rc_stop_mins.left - S(5), A.rc_stop_mins.bottom };
+  RECT after = { A.rc_autostop.right + S(8), A.rc_stop_mins.top,
+                 A.rc_stop_mins.left - S(3), A.rc_stop_mins.bottom };
   draw_str(dc, L"after", after, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  RECT msgsl = { A.rc_stop_msgs.right + S(6), A.rc_stop_msgs.top,
+  RECT msgsl = { A.rc_stop_msgs.right + S(8), A.rc_stop_msgs.top,
                  A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
   draw_str(dc, L"msgs", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
@@ -2718,12 +2747,7 @@ static void paint(HDC dc, RECT client) {
   round_panel(dc, stripe, stripe_w, accent, accent);
 
   int cy = (A.rc_status.top + A.rc_status.bottom) / 2;
-  int dot = A.compact ? S(5) : S(6);
-  int x = stripe.right + S(10);
-  RECT dotr = { x, cy - dot / 2, x + dot, cy - dot / 2 + dot };
-  fill_circle(dc, dotr, accent);
-
-  x = dotr.right + S(8);
+  int x = stripe.right + S(12);
   int label_w = text_w(dc, A.f_chip, L"ACTIVITY");
   RECT label = { x, A.rc_status.top, x + label_w, A.rc_status.bottom };
   draw_str(dc, L"ACTIVITY", label, A.f_chip, CLR_MUTED,
@@ -2858,29 +2882,40 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_CLICKS) {
     BOOL hot = A.hover_ctl == ID_CLICKS;
-    fill_rect(dc, d->rcItem,
-        pressed ? A.b_panel : (hot ? A.b_accent_soft : A.b_panel2));
-    flat_frame(dc, d->rcItem,
-        g_click_on ? CLR_ACCENT
-                   : (hot ? mix_color(CLR_BORDER, CLR_ACCENT, 60) : CLR_BORDER));
+    /* Paint the card surface first so the rounded corners blend, then draw a
+       soft raised button that lights up on hover and carries a chevron. */
+    fill_rect(dc, d->rcItem, A.b_panel);
+    COLORREF fill = pressed ? mix_color(CLR_ACCENT_SOFT, CLR_BG, 45)
+        : (hot ? CLR_ACCENT_SOFT : CLR_PANEL2);
+    COLORREF edge = g_click_on ? CLR_ACCENT
+        : (hot ? mix_color(CLR_BORDER, CLR_ACCENT, 65) : CLR_BORDER);
+    int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
+    round_panel(dc, d->rcItem, S(5), fill, edge);
+
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
-    int lead = S(8);
+    int lead = S(10);
     if (g_click_on) {
-      RECT dot = { d->rcItem.left + S(7),
-                   (d->rcItem.top + d->rcItem.bottom) / 2 - S(3),
-                   d->rcItem.left + S(13),
-                   (d->rcItem.top + d->rcItem.bottom) / 2 + S(3) };
-      HBRUSH db = CreateSolidBrush(CLR_ACCENT);
-      fill_rect(dc, dot, db);
-      DeleteObject(db);
-      lead = S(16);
+      RECT dot = { d->rcItem.left + S(8), cy - S(3),
+                   d->rcItem.left + S(14), cy + S(3) };
+      fill_circle(dc, dot, CLR_ACCENT);
+      lead = S(18);
     }
     RECT tr = { d->rcItem.left + lead, d->rcItem.top,
-                d->rcItem.right - S(6), d->rcItem.bottom };
+                d->rcItem.right - S(20), d->rcItem.bottom };
     draw_str(dc, label, tr, A.f_body,
         g_click_on || hot ? CLR_TEXT : CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    int cx = d->rcItem.right - S(10);
+    HPEN pen = CreatePen(PS_SOLID, S(1),
+        g_click_on || hot ? CLR_TEXT : CLR_MUTED);
+    HGDIOBJ op = SelectObject(dc, pen);
+    MoveToEx(dc, cx - S(2), cy - S(4), NULL);
+    LineTo(dc, cx + S(2), cy);
+    LineTo(dc, cx - S(2), cy + S(4));
+    SelectObject(dc, op);
+    DeleteObject(pen);
     return;
   }
 
@@ -5318,10 +5353,10 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Crisper visuals all around: anti-aliased shapes and status dots, "
-         L"a bolder Blurt wordmark that opens the GitHub page, numeric fields "
-         L"that accept long values with smooth scrolling, and an Idle badge "
-         L"aligned to the wordmark's optical centre.";
+  return L"A cleaner header: Blurt is now a pure gradient wordmark with no badge "
+         L"icon, still one click from the GitHub page. The ACTIVITY bar starts "
+         L"with its accent stripe, the Auto-stop row has more breathing room, "
+         L"and Click steps reads as the button it is.";
 }
 
 static void about_layout(HWND hwnd) {
