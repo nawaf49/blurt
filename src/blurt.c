@@ -25,7 +25,8 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.10.4"
+#define APP_VERSION    L"v1.11.0"
+#define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
 #define POOL_POPUP_CLASS L"BlurtPoolPopup"
@@ -116,7 +117,7 @@ typedef struct {
   HWND stop_unit;
   HWND find_edit, find_prev, find_next, find_close;
   HWND unit, unit_popup, order_popup, progress;
-  HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono;
+  HFONT f_title, f_sub, f_body, f_chip, f_button, f_mono, f_num;
   HBRUSH b_bg, b_panel, b_panel2, b_edit, b_accent, b_accent_soft,
       b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft,
       b_busy_soft;
@@ -129,7 +130,7 @@ typedef struct {
   int hover_ctl;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
   RECT rc_progress, rc_status, rc_header, rc_version, rc_boot;
-  RECT rc_badge;
+  RECT rc_badge, rc_logo, rc_title;
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
   wchar_t pool_tip[192];
@@ -224,6 +225,7 @@ static HWND g_tip_hwnd, g_tip_owner;
 static wchar_t g_tip_text[512];
 static BOOL g_tip_badge;
 static BOOL g_startup_hover;
+static BOOL g_title_hover;
 static void tip_register(HWND tool, const wchar_t *text);
 static void tip_hide(void);
 static void tip_refresh(HWND tool);
@@ -368,12 +370,53 @@ static void draw_str(HDC dc, const wchar_t *s, RECT r, HFONT f, COLORREF c, UINT
   SelectObject(dc, of);
 }
 
+/* Tight tracking gives the wordmark a deliberate logo feel instead of
+   default-looking UI text. */
+static void draw_str_track(HDC dc, const wchar_t *s, RECT r, HFONT f,
+    COLORREF c, UINT flags, int extra) {
+  HGDIOBJ of = SelectObject(dc, f);
+  int old = SetTextCharacterExtra(dc, extra);
+  SetTextColor(dc, c);
+  SetBkMode(dc, TRANSPARENT);
+  DrawTextW(dc, s, -1, &r, flags | DT_NOPREFIX);
+  SetTextCharacterExtra(dc, old);
+  SelectObject(dc, of);
+}
+
 static int text_w(HDC dc, HFONT f, const wchar_t *s) {
   HGDIOBJ of = SelectObject(dc, f);
   SIZE sz = {0, 0};
   GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
   SelectObject(dc, of);
   return sz.cx;
+}
+
+static int text_w_track(HDC dc, HFONT f, const wchar_t *s, int extra) {
+  HGDIOBJ of = SelectObject(dc, f);
+  int old = SetTextCharacterExtra(dc, extra);
+  SIZE sz = {0, 0};
+  GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
+  SetTextCharacterExtra(dc, old);
+  SelectObject(dc, of);
+  return sz.cx;
+}
+
+/* Optical centre of a single line's capital letters. DT_VCENTER centres the
+   font's full line box, which sits lower than the caps because of descent
+   and internal leading. Deriving the baseline and cap height from the text
+   metrics keeps the pill on the same visual line as the wordmark. */
+static int text_cap_center(HDC dc, HFONT f, int top, int height,
+    const wchar_t *s) {
+  (void)s;
+  HGDIOBJ of = SelectObject(dc, f);
+  TEXTMETRICW tm;
+  GetTextMetricsW(dc, &tm);
+  int text_top = top + (height - (int)tm.tmHeight) / 2;
+  int baseline = text_top + (int)tm.tmAscent;
+  int cap = (int)tm.tmAscent - (int)tm.tmInternalLeading;
+  if (cap < S(6)) cap = (int)tm.tmAscent;
+  SelectObject(dc, of);
+  return baseline - (cap + 1) / 2;
 }
 
 static COLORREF tone_color(int tone) {
@@ -392,18 +435,135 @@ static COLORREF mix_color(COLORREF a, COLORREF b, int percent) {
   return RGB(r, g, bl);
 }
 
-static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
+/* Supersampled drawing canvas. GDI shape primitives have no anti-aliasing,
+   so shapes are rendered at 4x into an offscreen surface and scaled back
+   down with HALFTONE. Pills, switch tracks and dots stay smooth at every
+   DPI instead of showing 1px staircase corners. */
+typedef struct {
+  HDC target, mem;
+  HBITMAP bmp, old_bmp;
+  RECT r;
+  int scale;
+  BOOL ok;
+} SsCanvas;
+
+static void ss_end(SsCanvas *c) {
+  if (!c->mem) return;
+  if (c->ok) {
+    int w = c->r.right - c->r.left, h = c->r.bottom - c->r.top;
+    int old_mode = SetStretchBltMode(c->target, HALFTONE);
+    SetBrushOrgEx(c->target, 0, 0, NULL);
+    StretchBlt(c->target, c->r.left, c->r.top, w, h,
+        c->mem, 0, 0, w * c->scale, h * c->scale, SRCCOPY);
+    SetStretchBltMode(c->target, old_mode);
+  }
+  SelectObject(c->mem, c->old_bmp);
+  DeleteDC(c->mem);
+  DeleteObject(c->bmp);
+  ZeroMemory(c, sizeof(*c));
+}
+
+static BOOL ss_begin(SsCanvas *c, HDC dc, RECT r, int scale) {
+  ZeroMemory(c, sizeof(*c));
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return FALSE;
+  c->target = dc;
+  c->r = r;
+  c->scale = scale < 2 ? 2 : scale;
+  BITMAPINFO bi;
+  ZeroMemory(&bi, sizeof(bi));
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = w * c->scale;
+  bi.bmiHeader.biHeight = -(h * c->scale);
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void *bits = NULL;
+  c->bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+  if (!c->bmp) return FALSE;
+  c->mem = CreateCompatibleDC(dc);
+  if (!c->mem) {
+    DeleteObject(c->bmp);
+    ZeroMemory(c, sizeof(*c));
+    return FALSE;
+  }
+  c->old_bmp = (HBITMAP)SelectObject(c->mem, c->bmp);
+  SetStretchBltMode(c->mem, HALFTONE);
+  SetBrushOrgEx(c->mem, 0, 0, NULL);
+  if (!StretchBlt(c->mem, 0, 0, w * c->scale, h * c->scale,
+          dc, r.left, r.top, w, h, SRCCOPY)) {
+    ss_end(c);
+    return FALSE;
+  }
+  c->ok = TRUE;
+  return TRUE;
+}
+
+static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
     COLORREF edge) {
   HBRUSH b = CreateSolidBrush(fill);
   HPEN p = CreatePen(PS_SOLID, 1, edge);
   HGDIOBJ ob = SelectObject(dc, b);
   HGDIOBJ op = SelectObject(dc, p);
-  /* RoundRect takes the corner ellipse diameter, so double the radius. */
   RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
   SelectObject(dc, op);
   SelectObject(dc, ob);
   DeleteObject(p);
   DeleteObject(b);
+}
+
+static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
+    COLORREF edge) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  SsCanvas c;
+  if (!ss_begin(&c, dc, r, 4)) {
+    round_panel_fallback(dc, r, radius, fill, edge);
+    return;
+  }
+  int s = c.scale, ww = w * s, hh = h * s;
+  int d = radius * 2 * s;
+  if (d > ww) d = ww;
+  if (d > hh) d = hh;
+  if (d < 1) d = 1;
+  BOOL outline = edge != fill;
+  HBRUSH b = CreateSolidBrush(fill);
+  HPEN p = CreatePen(PS_SOLID, outline ? s : 1, edge);
+  HGDIOBJ ob = SelectObject(c.mem, b);
+  HGDIOBJ op = SelectObject(c.mem, p);
+  int inset = outline ? s / 2 : 0;
+  RoundRect(c.mem, inset, inset, ww - inset, hh - inset, d, d);
+  SelectObject(c.mem, op);
+  SelectObject(c.mem, ob);
+  DeleteObject(p);
+  DeleteObject(b);
+  ss_end(&c);
+}
+
+static void fill_circle(HDC dc, RECT r, COLORREF color) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  SsCanvas c;
+  if (!ss_begin(&c, dc, r, 4)) {
+    HBRUSH b = CreateSolidBrush(color);
+    HGDIOBJ ob = SelectObject(dc, b);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, r.left, r.top, r.right, r.bottom);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(b);
+    return;
+  }
+  HBRUSH b = CreateSolidBrush(color);
+  HPEN p = CreatePen(PS_SOLID, c.scale, color);
+  HGDIOBJ ob = SelectObject(c.mem, b);
+  HGDIOBJ op = SelectObject(c.mem, p);
+  Ellipse(c.mem, 0, 0, w * c.scale, h * c.scale);
+  SelectObject(c.mem, op);
+  SelectObject(c.mem, ob);
+  DeleteObject(p);
+  DeleteObject(b);
+  ss_end(&c);
 }
 
 static COLORREF status_color(int tone) {
@@ -1257,13 +1417,12 @@ static void set_infinite(BOOL on, BOOL update_text) {
 }
 
 static void sync_loops_status(void) {
-  wchar_t buf[16], msg[96];
+  wchar_t msg[96];
   if (A.inf_opt) {
     set_status(L"Infinite is on.", TONE_MUTED);
     return;
   }
-  GetWindowTextW(A.edit_loops, buf, 16);
-  int v = _wtoi(buf);
+  int v = read_int(A.edit_loops, 1, 1, 999999);
   if (v < 1) v = 1;
   StringCchPrintfW(msg, 96, L"Infinite is off. Loops set to %d.", v);
   set_status(msg, TONE_MUTED);
@@ -1374,19 +1533,22 @@ static void init_brushes(void) {
 }
 
 static void init_fonts(void) {
-  A.f_title = make_font(15, FW_SEMIBOLD, L"Segoe UI");
+  A.f_title = make_font(16, FW_EXTRABOLD, L"Segoe UI");
   A.f_sub = make_font(9, FW_NORMAL, L"Segoe UI");
   A.f_body = make_font(10, FW_NORMAL, L"Segoe UI");
   A.f_chip = make_font(9, FW_SEMIBOLD, L"Segoe UI");
   A.f_button = make_font(10, FW_NORMAL, L"Segoe UI");
   A.f_mono = make_font(10, FW_NORMAL, L"Consolas");
+  /* Numeric fields keep the proportional UI face. Segoe UI figures share one
+     advance width, so columns still line up without the code-editor font. */
+  A.f_num = make_font(10, FW_NORMAL, L"Segoe UI");
 }
 
 static void apply_fonts(void) {
   SendMessageW(A.text, WM_SETFONT, (WPARAM)A.f_mono, TRUE);
   SendMessageW(A.gutter, WM_SETFONT, (WPARAM)A.f_mono, TRUE);
-  SendMessageW(A.edit_loops, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-  SendMessageW(A.edit_seconds, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.edit_loops, WM_SETFONT, (WPARAM)A.f_num, TRUE);
+  SendMessageW(A.edit_seconds, WM_SETFONT, (WPARAM)A.f_num, TRUE);
   SendMessageW(A.unit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.stop_unit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.chk_inf, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
@@ -1398,13 +1560,15 @@ static void apply_fonts(void) {
   SendMessageW(A.btn_clicks, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_tray, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_autostop, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
-  SendMessageW(A.edit_stop_mins, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-  SendMessageW(A.edit_stop_msgs, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.edit_stop_mins, WM_SETFONT, (WPARAM)A.f_num, TRUE);
+  SendMessageW(A.edit_stop_msgs, WM_SETFONT, (WPARAM)A.f_num, TRUE);
   HWND numerics[4] = { A.edit_loops, A.edit_seconds, A.edit_stop_mins,
                        A.edit_stop_msgs };
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < 4; i++) {
     SendMessageW(numerics[i], EM_SETMARGINS,
         EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(9), S(9)));
+    SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
+  }
   if (A.find_edit) SendMessageW(A.find_edit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.find_prev, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.find_next, WM_SETFONT, (WPARAM)A.f_button, TRUE);
@@ -1421,11 +1585,11 @@ static void apply_fonts(void) {
 
 static void rebuild_fonts(void) {
   HFONT t = A.f_title, s = A.f_sub, b = A.f_body, c = A.f_chip;
-  HFONT u = A.f_button, m = A.f_mono;
+  HFONT u = A.f_button, m = A.f_mono, n = A.f_num;
   init_fonts();
   apply_fonts();
   DeleteObject(t); DeleteObject(s); DeleteObject(b); DeleteObject(c);
-  DeleteObject(u); DeleteObject(m);
+  DeleteObject(u); DeleteObject(m); DeleteObject(n);
 }
 
 static HBRUSH brush_bg(void) { return A.b_bg; }
@@ -1648,10 +1812,10 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_GUTTER, inst, NULL);
 
   A.edit_loops = CreateWindowExW(0, L"EDIT", L"1",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
       0, 0, 10, 10, hwnd, (HMENU)ID_LOOPS, inst, NULL);
   A.edit_seconds = CreateWindowExW(0, L"EDIT", L"0",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
       0, 0, 10, 10, hwnd, (HMENU)ID_SECONDS, inst, NULL);
 
   A.unit = CreateWindowExW(0, L"BUTTON", UNIT_NAMES[0], style,
@@ -1679,13 +1843,15 @@ static void create_controls(HWND hwnd) {
   A.chk_autostop = CreateWindowExW(0, L"BUTTON", L"Auto-stop", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_AUTOSTOP, inst, NULL);
   A.edit_stop_mins = CreateWindowExW(0, L"EDIT", L"0",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MINUTES, inst, NULL);
   A.stop_unit = CreateWindowExW(0, L"BUTTON", UNIT_NAMES[1], style,
       0, 0, 10, 10, hwnd, (HMENU)ID_STOP_UNIT, inst, NULL);
   A.edit_stop_msgs = CreateWindowExW(0, L"EDIT", L"0",
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_MESSAGES, inst, NULL);
+  SetWindowTheme(A.edit_loops, L"DarkMode_Explorer", NULL);
+  SetWindowTheme(A.edit_seconds, L"DarkMode_Explorer", NULL);
   SetWindowTheme(A.edit_stop_mins, L"DarkMode_Explorer", NULL);
   SetWindowTheme(A.edit_stop_msgs, L"DarkMode_Explorer", NULL);
 
@@ -2313,15 +2479,8 @@ static void draw_startup_switch(HDC dc, RECT r, BOOL on, BOOL hover) {
   if (d < S(8)) d = S(8);
   int x = on ? r.right - S(2) - d : r.left + S(2);
   int y = r.top + (h - d) / 2;
-  HBRUSH kb = CreateSolidBrush(on ? CLR_TEXT : CLR_MUTED);
-  HPEN kp = CreatePen(PS_SOLID, 1, on ? CLR_TEXT : CLR_MUTED);
-  HGDIOBJ ob = SelectObject(dc, kb);
-  HGDIOBJ op = SelectObject(dc, kp);
-  Ellipse(dc, x, y, x + d, y + d);
-  SelectObject(dc, ob);
-  SelectObject(dc, op);
-  DeleteObject(kb);
-  DeleteObject(kp);
+  RECT knob = { x, y, x + d, y + d };
+  fill_circle(dc, knob, on ? CLR_TEXT : CLR_MUTED);
 }
 
 static void paint(HDC dc, RECT client) {
@@ -2333,8 +2492,34 @@ static void paint(HDC dc, RECT client) {
 
   hline(dc, A.rc_header.left, A.rc_header.bottom - 1,
         A.rc_header.right - A.rc_header.left, CLR_BORDER);
-  draw_str(dc, APP_NAME, A.rc_header, A.f_title, CLR_TEXT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+  int header_mid = A.rc_header.top +
+      (A.rc_header.bottom - A.rc_header.top) / 2;
+  int mark_d = A.compact ? S(17) : S(20);
+  RECT mark = { A.rc_header.left, header_mid - mark_d / 2,
+                A.rc_header.left + mark_d, header_mid - mark_d / 2 + mark_d };
+  round_panel(dc, mark, S(5), CLR_ACCENT, CLR_ACCENT);
+  draw_str(dc, L"B", mark, A.f_title, CLR_TEXT,
+      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  A.rc_logo = mark;
+
+  int title_x = mark.right + S(8);
+  int title_track = -S(1);
+  int title_w = text_w_track(dc, A.f_title, APP_NAME, title_track);
+  RECT title = { title_x, A.rc_header.top, title_x + title_w,
+                 A.rc_header.bottom };
+  A.rc_title = title;
+  int cap_center = text_cap_center(dc, A.f_title, title.top,
+      title.bottom - title.top, APP_NAME);
+  COLORREF title_ink = g_title_hover
+      ? mix_color(CLR_TEXT, CLR_ACCENT, 55) : CLR_TEXT;
+  draw_str_track(dc, APP_NAME, title, A.f_title, title_ink,
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE, title_track);
+  if (g_title_hover) {
+    int ul_y = A.rc_header.bottom - S(8);
+    hline(dc, title.left, ul_y, title.right - title.left,
+        mix_color(CLR_ACCENT, CLR_BG, 15));
+  }
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
   RECT ver = A.rc_header;
@@ -2343,14 +2528,13 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-  int switch_w = S(36), switch_h = S(18);
+  int switch_w = S(36);
   int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows");
   int startup_right = ver.left - S(12);
   int startup_left = startup_right - (startup_label_w + S(8) + switch_w);
   set_rect(&A.rc_boot, startup_left, A.rc_header.top, startup_right,
       A.rc_header.bottom);
 
-  int title_w = text_w(dc, A.f_title, APP_NAME);
   wchar_t state_label[96];
   if (A.running && !A.paused && A.run_pass > 0 && A.run_line_total > 0) {
     if (A.run_infinite)
@@ -2364,12 +2548,15 @@ static void paint(HDC dc, RECT client) {
   }
 
   /* A compact status pill: translucent state tint, a crisp dot and semibold
-     label, vertically centered against the Blurt title. */
+     label, centered on the wordmark's cap height rather than the full
+     font box, so Idle sits on the same optical line as Blurt. */
   int pill_h = A.compact ? S(19) : S(22);
-  int pill_top = A.rc_header.top +
-      ((A.rc_header.bottom - A.rc_header.top) - pill_h) / 2;
+  int pill_top = cap_center - pill_h / 2;
+  if (pill_top < A.rc_header.top + S(3)) pill_top = A.rc_header.top + S(3);
+  if (pill_top + pill_h > A.rc_header.bottom - S(3))
+    pill_top = A.rc_header.bottom - S(3) - pill_h;
   int pill_pad = S(9), dot_d = S(7), dot_gap = S(7), pill_pad_r = S(11);
-  int badge_x = A.rc_header.left + title_w + S(7);
+  int badge_x = A.rc_title.right + S(11);
   int badge_limit = A.rc_boot.left - S(10);
   int badge_w = pill_pad + dot_d + dot_gap +
       text_w(dc, A.f_chip, state_label) + pill_pad_r;
@@ -2411,9 +2598,7 @@ static void paint(HDC dc, RECT client) {
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
                        dot_cy - dot_d / 2 + dot_d };
-  HBRUSH dotb = CreateSolidBrush(pill_dot);
-  fill_rect(dc, pill_dot_rc, dotb);
-  DeleteObject(dotb);
+  fill_circle(dc, pill_dot_rc, pill_dot);
   RECT state_text = { badge.left + pill_pad + dot_d + dot_gap, badge.top,
                       badge.right - pill_pad_r, badge.bottom };
   draw_str(dc, state_label, state_text, A.f_chip, pill_ink,
@@ -2536,13 +2721,7 @@ static void paint(HDC dc, RECT client) {
   int dot = A.compact ? S(5) : S(6);
   int x = stripe.right + S(10);
   RECT dotr = { x, cy - dot / 2, x + dot, cy - dot / 2 + dot };
-  HBRUSH dot_brush = CreateSolidBrush(accent);
-  HGDIOBJ old_brush = SelectObject(dc, dot_brush);
-  HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-  Ellipse(dc, dotr.left, dotr.top, dotr.right, dotr.bottom);
-  SelectObject(dc, old_pen);
-  SelectObject(dc, old_brush);
-  DeleteObject(dot_brush);
+  fill_circle(dc, dotr, accent);
 
   x = dotr.right + S(8);
   int label_w = text_w(dc, A.f_chip, L"ACTIVITY");
@@ -4017,14 +4196,7 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
     }
     RECT dot = { row.left + S(11), row.top + (pool_row_h - S(7)) / 2,
                  row.left + S(18), row.top + (pool_row_h - S(7)) / 2 + S(7) };
-    HBRUSH dot_brush = CreateSolidBrush(
-        i == g_pool_index ? CLR_ACCENT : CLR_BORDER);
-    HGDIOBJ old_brush = SelectObject(dc, dot_brush);
-    HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    Ellipse(dc, dot.left, dot.top, dot.right, dot.bottom);
-    SelectObject(dc, old_pen);
-    SelectObject(dc, old_brush);
-    DeleteObject(dot_brush);
+    fill_circle(dc, dot, i == g_pool_index ? CLR_ACCENT : CLR_BORDER);
 
     RECT ren, dup, del;
     pool_row_icon_rects(row, &ren, &dup, &del);
@@ -5146,9 +5318,10 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Auto-stop now uses the same Seconds-to-Years time unit menu as "
-         L"Delay, hover Infinite for a quick explanation, and the RUN panel "
-         L"is arranged in four clean, evenly aligned rows.";
+  return L"Crisper visuals all around: anti-aliased shapes and status dots, "
+         L"a bolder Blurt wordmark that opens the GitHub page, numeric fields "
+         L"that accept long values with smooth scrolling, and an Idle badge "
+         L"aligned to the wordmark's optical centre.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6206,10 +6379,12 @@ static int read_int(HWND h, int fallback, int lo, int hi) {
   wchar_t buf[32];
   GetWindowTextW(h, buf, 32);
   if (!buf[0]) return fallback;
-  int v = _wtoi(buf);
+  wchar_t *end = buf;
+  long long v = _wcstoi64(buf, &end, 10);
+  if (end == buf) return fallback;
   if (v < lo) v = lo;
   if (v > hi) v = hi;
-  return v;
+  return (int)v;
 }
 
 static BOOL is_our_window(HWND h) {
@@ -7040,7 +7215,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           set_status(L"Enter a loop count.", TONE_WARN);
           break;
         }
-        int v = _wtoi(buf);
+        long long v = _wcstoi64(buf, NULL, 10);
         set_infinite(v == 0, v == 0);
         sync_loops_status();
         break;
@@ -7052,6 +7227,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           A.syncing_loops = TRUE;
           SetWindowTextW(A.edit_loops, A.inf_opt ? L"0" : L"1");
           A.syncing_loops = FALSE;
+        } else if (!A.inf_opt) {
+          int v = read_int(A.edit_loops, 1, 1, 999999);
+          wchar_t norm[16];
+          StringCchPrintfW(norm, 16, L"%d", v);
+          if (wcscmp(buf, norm) != 0) {
+            A.syncing_loops = TRUE;
+            SetWindowTextW(A.edit_loops, norm);
+            A.syncing_loops = FALSE;
+          }
         }
         sync_loops_status();
         break;
@@ -7255,11 +7439,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         g_startup_hover = over_boot;
         InvalidateRect(hwnd, &A.rc_boot, FALSE);
       }
+      BOOL over_title = PtInRect(&A.rc_title, pt) != 0 ||
+          PtInRect(&A.rc_logo, pt) != 0;
+      if (over_title != g_title_hover) {
+        g_title_hover = over_title;
+        InvalidateRect(hwnd, &A.rc_header, FALSE);
+      }
       const wchar_t *text = NULL;
       RECT anchor = { 0, 0, 0, 0 };
       wchar_t stats[512];
       BOOL is_badge = FALSE;
-      if (PtInRect(&A.rc_boot, pt)) {
+      if (over_title) {
+        text = L"Open Blurt on GitHub";
+        anchor = A.rc_logo;
+        anchor.right = A.rc_title.right;
+      } else if (PtInRect(&A.rc_boot, pt)) {
         text = L"Start Blurt with Windows";
         anchor = A.rc_boot;
       } else if (PtInRect(&A.rc_version, pt)) {
@@ -7297,13 +7491,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         g_startup_hover = FALSE;
         InvalidateRect(hwnd, &A.rc_boot, FALSE);
       }
+      if (g_title_hover) {
+        g_title_hover = FALSE;
+        InvalidateRect(hwnd, &A.rc_header, FALSE);
+      }
       if (g_tip_owner == hwnd) tip_hide();
       break;
     case WM_SETCURSOR: {
       POINT pt;
       GetCursorPos(&pt);
       ScreenToClient(hwnd, &pt);
-      if (PtInRect(&A.rc_version, pt) ||
+      if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_title, pt) ||
+          PtInRect(&A.rc_logo, pt) ||
           PtInRect(&A.rc_boot, pt) || PtInRect(&A.rc_badge, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
@@ -7312,6 +7511,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
     case WM_LBUTTONUP: {
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+      if (PtInRect(&A.rc_title, pt) || PtInRect(&A.rc_logo, pt)) {
+        ShellExecuteW(NULL, L"open", GITHUB_URL, NULL, NULL, SW_SHOWNORMAL);
+        set_status(L"Opened Blurt on GitHub.", TONE_MUTED);
+        break;
+      }
       if (PtInRect(&A.rc_boot, pt)) {
         BOOL want = !A.autostart;
         if (autostart_apply(want)) {
