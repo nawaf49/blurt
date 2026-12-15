@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.4"
+#define APP_VERSION    L"v1.11.5"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -588,9 +588,9 @@ static void draw_wordmark(HDC dc, RECT r, HFONT f, int extra, BOOL hover) {
 
   /* Crisp white-to-blue brand treatment (no animation; repaints instantly).
      Hover lifts the whole mark brighter for an obvious link affordance. */
-  COLORREF top = hover ? CLR_TEXT : mix_color(CLR_TEXT, CLR_ACCENT, 8);
-  COLORREF bottom = hover ? mix_color(CLR_ACCENT, CLR_TEXT, 35)
-                          : mix_color(CLR_ACCENT, CLR_TEXT, 15);
+  COLORREF top = hover ? CLR_TEXT : RGB(244, 248, 255);
+  COLORREF bottom = hover ? mix_color(CLR_ACCENT, CLR_TEXT, 45)
+                          : CLR_ACCENT;
   int gh = (int)tm.tmHeight;
   if (SelectClipPath(target, RGN_AND)) {
     for (int y = 0; y < gh; y++) {
@@ -1744,6 +1744,16 @@ static LRESULT CALLBACK tip_child_proc(HWND hwnd, UINT msg, WPARAM wParam,
   (void)ref;
   switch (msg) {
     case WM_MOUSEMOVE: {
+      int cid = GetDlgCtrlID(hwnd);
+      if (cid == ID_CLICKS || cid == ID_ORDER || cid == ID_TYPING ||
+          cid == ID_UNIT || cid == ID_STOP_UNIT || cid == ID_POOL ||
+          cid == ID_HOT_START || cid == ID_HOT_STOP ||
+          cid == ID_HOT_PAUSE || cid == ID_HOT_RESUME) {
+        if (A.hover_ctl != cid) {
+          A.hover_ctl = cid;
+          InvalidateRect(hwnd, NULL, TRUE);
+        }
+      }
       TRACKMOUSEEVENT tme;
       tme.cbSize = sizeof(tme);
       tme.dwFlags = TME_LEAVE;
@@ -1757,9 +1767,15 @@ static LRESULT CALLBACK tip_child_proc(HWND hwnd, UINT msg, WPARAM wParam,
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
-    case WM_MOUSEWHEEL:
+    case WM_MOUSEWHEEL: {
+      int cid = GetDlgCtrlID(hwnd);
+      if (A.hover_ctl == cid) {
+        A.hover_ctl = 0;
+        InvalidateRect(hwnd, NULL, TRUE);
+      }
       PostMessageW(A.hwnd, WM_APP_TIP_HIDE, (WPARAM)hwnd, 0);
       break;
+    }
     case WM_NCDESTROY:
       RemoveWindowSubclass(hwnd, tip_child_proc, id);
       break;
@@ -2073,7 +2089,7 @@ static void layout(void) {
   int stop_val_w = A.compact ? S(46) : S(48);
   int row3_sep = A.compact ? S(14) : S(18);
   int row4_sep = A.compact ? S(14) : S(18);
-  int row4_gap = S(8);
+  int row4_gap = S(10);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
   int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
@@ -2089,9 +2105,9 @@ static void layout(void) {
   int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
   int hint_h = A.compact ? S(17) : S(18);
-  int hint_gap = A.compact ? S(2) : S(4);
+  int hint_gap = A.compact ? S(4) : S(6);
   int field_gap = A.compact ? S(12) : S(14);
-  int row_gap = A.compact ? S(6) : S(8);
+  int row_gap = A.compact ? S(8) : S(10);
   int group_h = group_label + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
       field_h + hint_gap + hint_h + S(2);
@@ -2566,11 +2582,6 @@ static void paint(HDC dc, RECT client) {
   int cap_center = text_cap_center(dc, A.f_title, title.top,
       title.bottom - title.top, APP_NAME);
   draw_wordmark(dc, title, A.f_title, title_track, g_title_hover);
-  if (g_title_hover) {
-    int ul_y = A.rc_header.bottom - S(8);
-    hline(dc, title.left, ul_y, title.right - title.left,
-        mix_color(CLR_ACCENT, CLR_BG, 45));
-  }
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
   RECT ver = A.rc_header;
@@ -2944,17 +2955,19 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         ((d->CtlID == ID_ORDER && choice_kind == 1) ||
          (d->CtlID == ID_TYPING && choice_kind == 2));
     BOOL hot = A.hover_ctl == (int)d->CtlID;
-    fill_rect(dc, d->rcItem, pressed ? A.b_panel : ((hot || open) ? A.b_panel2 : A.b_panel));
-    flat_frame(dc, d->rcItem, (open || hot) ? CLR_ACCENT : CLR_BORDER);
+    HBRUSH bg = pressed ? A.b_accent_soft : ((hot || open) ? A.b_panel2 : A.b_panel);
+    COLORREF edge = (open || hot) ? CLR_ACCENT : CLR_BORDER;
+    fill_rect(dc, d->rcItem, bg);
+    flat_frame(dc, d->rcItem, edge);
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
-                d->rcItem.right - S(20), d->rcItem.bottom };
+                d->rcItem.right - S(22), d->rcItem.bottom };
     draw_str(dc, label, tr, A.f_body, CLR_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), (open || hot) ? CLR_TEXT : CLR_MUTED);
+    HPEN pen = CreatePen(PS_SOLID, S(1), (open || hot) ? CLR_ACCENT : CLR_MUTED);
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -2972,15 +2985,16 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     int ui = stop ? A.autostop_unit : A.unit_index;
     if (ui < 0) ui = 0;
     if (ui > 5) ui = 5;
-    fill_rect(dc, d->rcItem, dim ? A.b_panel : (pressed ? A.b_panel : ((hot || open) ? A.b_panel2 : A.b_panel)));
+    HBRUSH bg = dim ? A.b_panel : (pressed ? A.b_accent_soft : ((hot || open) ? A.b_panel2 : A.b_panel));
+    fill_rect(dc, d->rcItem, bg);
     flat_frame(dc, d->rcItem, dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
-                d->rcItem.right - S(20), d->rcItem.bottom };
+                d->rcItem.right - S(22), d->rcItem.bottom };
     draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, dim ? CLR_FAINT : CLR_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), dim ? CLR_FAINT : ((hot || open) ? CLR_TEXT : CLR_MUTED));
+    HPEN pen = CreatePen(PS_SOLID, S(1), dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_MUTED));
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -2992,12 +3006,12 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_POOL) {
     BOOL hot = A.hover_ctl == ID_POOL;
-    fill_rect(dc, d->rcItem, pressed ? A.b_panel : ((hot || pool_popup) ? A.b_panel2 : A.b_panel));
+    fill_rect(dc, d->rcItem, pressed ? A.b_accent_soft : ((hot || pool_popup) ? A.b_panel2 : A.b_panel));
     flat_frame(dc, d->rcItem, (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER);
     wchar_t label[96];
     GetWindowTextW(d->hwndItem, label, 96);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
-                d->rcItem.right - S(20), d->rcItem.bottom };
+                d->rcItem.right - S(22), d->rcItem.bottom };
     wchar_t stats[80];
     StringCchPrintfW(stats, 80,
         L"%d chars \x00B7 %d words \x00B7 %d lines",
@@ -3015,7 +3029,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), (pool_popup || hot) ? CLR_TEXT : CLR_MUTED);
+    HPEN pen = CreatePen(PS_SOLID, S(1), (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED);
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -3028,23 +3042,24 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   if (d->CtlID == ID_HOT_START || d->CtlID == ID_HOT_STOP ||
       d->CtlID == ID_HOT_PAUSE || d->CtlID == ID_HOT_RESUME) {
     BOOL capturing = (A.capture == d->CtlID);
+    BOOL hot = A.hover_ctl == (int)d->CtlID;
     BOOL active = d->CtlID == ID_HOT_START ? A.hot_start_ok
         : d->CtlID == ID_HOT_STOP ? A.hot_stop_ok
         : d->CtlID == ID_HOT_PAUSE ? A.hot_pause_ok : A.hot_resume_ok;
-    COLORREF marker = capturing ? CLR_ACCENT : (active ? CLR_OK : CLR_WARN);
+    COLORREF marker = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : (active ? CLR_OK : CLR_BORDER));
     if (capturing) {
       HBRUSH b = CreateSolidBrush(CLR_ACCENT_SOFT);
       fill_rect(dc, d->rcItem, b);
       DeleteObject(b);
     } else {
-      fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
+      fill_rect(dc, d->rcItem, pressed ? A.b_accent_soft : (hot ? A.b_panel2 : A.b_panel));
     }
     flat_frame(dc, d->rcItem, marker);
     wchar_t hot_label[96];
     GetWindowTextW(d->hwndItem, hot_label, 96);
     RECT tr = d->rcItem;
-    tr.left += S(3);
-    tr.right -= S(3);
+    tr.left += S(4);
+    tr.right -= S(4);
     draw_str(dc, hot_label, tr, A.f_button, CLR_TEXT,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     return;
@@ -5378,10 +5393,10 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Sharper, more consistent UI: the Blurt wordmark is a crisp white-to-blue "
-         L"gradient that responds instantly, the Idle/Running pill sits level with "
-         L"the title, all dropdowns share the same hover highlight, numeric boxes "
-         L"use clean centered padding, and RUN/HOTKEYS spacing and labels are tidier. "
+  return L"Sharper, more consistent UI: Blurt now uses a crisp white-to-blue wordmark "
+         L"with no underline, the Idle/Running pill sits level with the title, every "
+         L"dropdown shares the same hover highlight, numeric boxes use clean 10px "
+         L"padding and centered text, and RUN/HOTKEYS spacing and labels are tidier. "
          L"Update checks keep running 24/7, even after long idle stretches.";
 }
 
