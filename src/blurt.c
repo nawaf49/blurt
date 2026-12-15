@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.5"
+#define APP_VERSION    L"v1.11.6"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2089,11 +2089,11 @@ static void layout(void) {
   int stop_val_w = A.compact ? S(46) : S(48);
   int row3_sep = A.compact ? S(14) : S(18);
   int row4_sep = A.compact ? S(14) : S(18);
-  int row4_gap = S(10);
+  int row4_gap = S(12);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
-  int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
-      row4_gap + unit_w + S(8) + stop_val_w + row4_gap + msgs_w;
+  int autostop_w = auto_w + S(10) + after_w + row4_gap + stop_val_w +
+      row4_gap + unit_w + S(10) + stop_val_w + row4_gap + msgs_w;
   int row4_w = autostop_w + row4_sep + tray_w;
   int run_w = A.compact ? S(262) : S(320);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
@@ -2248,11 +2248,11 @@ static void layout(void) {
 
   set_rect(&A.rc_autostop, A.rc_msg.left, ry3,
       A.rc_msg.left + auto_w, ry3 + field_h);
-  int mins_x = A.rc_autostop.right + S(8) + after_w + row4_gap;
+  int mins_x = A.rc_autostop.right + S(10) + after_w + row4_gap;
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
   set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
-  int msgs_x = A.rc_stop_unit.right + S(8);
+  int msgs_x = A.rc_stop_unit.right + S(10);
   set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
@@ -2569,9 +2569,6 @@ static void paint(HDC dc, RECT client) {
   int sep = A.compact ? S(6) : S(8);
   fill_rect(dc, client, brush_bg());
 
-  hline(dc, A.rc_header.left, A.rc_header.bottom - 1,
-        A.rc_header.right - A.rc_header.left, CLR_BORDER);
-
   int title_x = A.rc_header.left;
   int title_track = -S(1);
   int title_w = text_w_track(dc, A.f_title, APP_NAME, title_track);
@@ -2722,14 +2719,15 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, L"Delay", sr, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  fill_rect(dc, A.rc_loops, A.inf_opt ? A.b_panel : A.b_edit);
-  flat_frame(dc, A.rc_loops, A.inf_opt ? CLR_FAINT : CLR_BORDER);
+  /* All four numeric inputs share identical styling so values read consistently. */
+  fill_rect(dc, A.rc_loops, A.b_edit);
+  flat_frame(dc, A.rc_loops, CLR_BORDER);
   fill_rect(dc, A.rc_seconds, A.b_edit);
   flat_frame(dc, A.rc_seconds, CLR_BORDER);
-  fill_rect(dc, A.rc_stop_mins, A.autostop_on ? A.b_edit : A.b_panel);
-  flat_frame(dc, A.rc_stop_mins, A.autostop_on ? CLR_BORDER : CLR_FAINT);
-  fill_rect(dc, A.rc_stop_msgs, A.autostop_on ? A.b_edit : A.b_panel);
-  flat_frame(dc, A.rc_stop_msgs, A.autostop_on ? CLR_BORDER : CLR_FAINT);
+  fill_rect(dc, A.rc_stop_mins, A.b_edit);
+  flat_frame(dc, A.rc_stop_mins, CLR_BORDER);
+  fill_rect(dc, A.rc_stop_msgs, A.b_edit);
+  flat_frame(dc, A.rc_stop_msgs, CLR_BORDER);
 
   int hot_label_y = A.rc_hot_labels.top;
   const wchar_t *hot_names[4] = { L"Start", L"Stop", L"Pause", L"Resume" };
@@ -7275,15 +7273,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       BOOL editor = ctl == A.text || ctl == A.find_edit;
       BOOL numeric = ctl == A.edit_loops || ctl == A.edit_seconds ||
           ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs;
-      BOOL dimmed = (ctl == A.edit_loops && A.inf_opt) ||
-          ((ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs) &&
-           !A.autostop_on);
       BOOL input = editor || numeric;
-      SetTextColor(dc, enabled ? CLR_TEXT : CLR_FAINT);
-      SetBkColor(dc, input ? (dimmed ? CLR_PANEL : CLR_EDIT)
-                           : (dimmed ? CLR_PANEL : CLR_BG));
-      return (LRESULT)(input ? (dimmed ? A.b_panel : A.b_edit)
-                             : (dimmed ? A.b_panel : A.b_bg));
+      /* Keep numeric inputs visually identical (brightness/font/bg) even when
+         disabled; only non-input disabled text is dimmed. */
+      SetTextColor(dc, (!numeric && !enabled) ? CLR_FAINT : CLR_TEXT);
+      SetBkColor(dc, input ? CLR_EDIT : CLR_BG);
+      return (LRESULT)(input ? A.b_edit : A.b_bg);
     }
     case WM_DRAWITEM:
       draw_item((LPDRAWITEMSTRUCT)lParam);
