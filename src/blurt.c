@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.1"
+#define APP_VERSION    L"v1.11.4"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -203,6 +203,7 @@ static BOOL focus_to_unit;
 static BOOL editor_scroll_shown = TRUE;
 static int cleanup_ticks;
 static ULONGLONG last_update_request;
+static ULONGLONG last_update_poll;
 static BOOL choice_popup_ready;
 static int choice_kind, choice_hover;
 static void close_choice_popup(void);
@@ -293,7 +294,7 @@ static void about_invalidate(void);
 static void close_click_popup(void);
 static void open_click_popup(void);
 static void refresh_click_label(void);
-static LRESULT CALLBACK click_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
+static LRESULT CALLBACK hover_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
     LPARAM lp, UINT_PTR id, DWORD_PTR ref);
 static void session_stats_text(wchar_t *buf, int cch);
 static ULONGLONG session_active_now(void);
@@ -553,8 +554,8 @@ static void fill_circle(HDC dc, RECT r, COLORREF color) {
   ss_end(&c);
 }
 
-/* The wordmark is plain text: heavy, tightly tracked and filled with a subtle
-   top-to-bottom accent gradient. Drawing it through the supersampling canvas
+/* The wordmark is plain text: heavy, tightly tracked and filled with a crisp
+   blue-to-white accent gradient. Drawing it through the supersampling canvas
    keeps the glyph edges smooth at every display scale. */
 static void draw_wordmark(HDC dc, RECT r, HFONT f, int extra, BOOL hover) {
   int w = r.right - r.left, h = r.bottom - r.top;
@@ -585,9 +586,11 @@ static void draw_wordmark(HDC dc, RECT r, HFONT f, int extra, BOOL hover) {
   TextOutW(target, 0, text_top, APP_NAME, (int)wcslen(APP_NAME));
   EndPath(target);
 
-  COLORREF top = hover ? mix_color(CLR_TEXT, CLR_ACCENT, 22) : CLR_TEXT;
-  COLORREF bottom = hover ? mix_color(CLR_TEXT, CLR_ACCENT, 80)
-                          : mix_color(CLR_TEXT, CLR_ACCENT, 48);
+  /* Crisp white-to-blue brand treatment (no animation; repaints instantly).
+     Hover lifts the whole mark brighter for an obvious link affordance. */
+  COLORREF top = hover ? CLR_TEXT : mix_color(CLR_TEXT, CLR_ACCENT, 8);
+  COLORREF bottom = hover ? mix_color(CLR_ACCENT, CLR_TEXT, 35)
+                          : mix_color(CLR_ACCENT, CLR_TEXT, 15);
   int gh = (int)tm.tmHeight;
   if (SelectClipPath(target, RGN_AND)) {
     for (int y = 0; y < gh; y++) {
@@ -1572,7 +1575,9 @@ static void init_brushes(void) {
 }
 
 static void init_fonts(void) {
-  A.f_title = make_font(16, FW_EXTRABOLD, L"Segoe UI");
+  /* The wordmark uses a heavier display weight so the brand reads clearly
+     without an icon. Other UI fonts stay on Segoe UI for consistency. */
+  A.f_title = make_font(18, 900, L"Segoe UI");
   A.f_sub = make_font(9, FW_NORMAL, L"Segoe UI");
   A.f_body = make_font(10, FW_NORMAL, L"Segoe UI");
   A.f_chip = make_font(9, FW_SEMIBOLD, L"Segoe UI");
@@ -1875,7 +1880,7 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_FOCUS, inst, NULL);
   A.btn_clicks = CreateWindowExW(0, L"BUTTON", L"Click steps", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_CLICKS, inst, NULL);
-  SetWindowSubclass(A.btn_clicks, click_btn_proc, 1, 0);
+  SetWindowSubclass(A.btn_clicks, hover_btn_proc, ID_CLICKS, 0);
 
   A.chk_tray = CreateWindowExW(0, L"BUTTON", L"Tray", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_TRAY, inst, NULL);
@@ -1907,6 +1912,11 @@ static void create_controls(HWND hwnd) {
 
   A.btn_pool = CreateWindowExW(0, L"BUTTON", L"Message Pool", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_POOL, inst, NULL);
+  SetWindowSubclass(A.btn_order, hover_btn_proc, ID_ORDER, 0);
+  SetWindowSubclass(A.btn_typing, hover_btn_proc, ID_TYPING, 0);
+  SetWindowSubclass(A.unit, hover_btn_proc, ID_UNIT, 0);
+  SetWindowSubclass(A.stop_unit, hover_btn_proc, ID_STOP_UNIT, 0);
+  SetWindowSubclass(A.btn_pool, hover_btn_proc, ID_POOL, 0);
 
   A.btn_hot_start = CreateWindowExW(0, L"BUTTON", L"F8", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_HOT_START, inst, NULL);
@@ -2053,7 +2063,7 @@ static void layout(void) {
   int jit_w = text_w(mdc, A.f_sub, L"Jitter") + S(34);
   int shift_w = text_w(mdc, A.f_sub, L"Shift+Enter") + S(34);
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
-  int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(42);
+  int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(44);
   int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
   int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(26);
   int after_w = text_w(mdc, A.f_sub, L"after");
@@ -2063,7 +2073,7 @@ static void layout(void) {
   int stop_val_w = A.compact ? S(46) : S(48);
   int row3_sep = A.compact ? S(14) : S(18);
   int row4_sep = A.compact ? S(14) : S(18);
-  int row4_gap = S(7);
+  int row4_gap = S(8);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
   int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
@@ -2179,14 +2189,22 @@ static void layout(void) {
   int row2_spare = run_w - (order_w + type_w + jit_w + shift_w);
   int row2_gap = row2_spare / 3;
   if (row2_gap < gap2) row2_gap = gap2;
+  /* Keep the Jitter/Shift+Enter pair tight; distribute only the slack before
+     them so the toggle row doesn't look stretched apart. */
+  int tail_gap = gap2;
+  if (row2_gap > gap2 + S(10)) {
+    tail_gap = gap2 + (row2_gap - gap2) / 3;
+    if (tail_gap > gap2 + S(6)) tail_gap = gap2 + S(6);
+    row2_gap = (row2_spare - tail_gap) / 2;
+  }
   set_rect(&A.rc_order, A.rc_msg.left, ry,
       A.rc_msg.left + order_w, ry + field_h);
   set_rect(&A.rc_typing, A.rc_order.right + row2_gap, ry,
       A.rc_order.right + row2_gap + type_w, ry + field_h);
   set_rect(&A.rc_jitter, A.rc_typing.right + row2_gap, ry,
       A.rc_typing.right + row2_gap + jit_w, ry + field_h);
-  set_rect(&A.rc_shift, A.rc_jitter.right + row2_gap, ry,
-      A.rc_jitter.right + row2_gap + shift_w, ry + field_h);
+  set_rect(&A.rc_shift, A.rc_jitter.right + tail_gap, ry,
+      A.rc_jitter.right + tail_gap + shift_w, ry + field_h);
   MoveWindow(A.btn_order, A.rc_order.left, A.rc_order.top,
       A.rc_order.right - A.rc_order.left, A.rc_order.bottom - A.rc_order.top, TRUE);
   MoveWindow(A.btn_typing, A.rc_typing.left, A.rc_typing.top,
@@ -2272,7 +2290,9 @@ static void layout(void) {
   set_rect(&A.rc_hot_hint, A.rc_hot.left, hot_hint_y,
       A.rc_hot.right, hot_hint_y + hint_h);
 
-  set_rect(&A.rc_progress, m, prog_y, W - m, prog_y + prog_h);
+  /* The status banner carries its own top edge; keep the thin progress strip
+     hidden/flush so we don't draw a second divider line above ACTIVITY. */
+  set_rect(&A.rc_progress, m, status_y, W - m, status_y);
   MoveWindow(A.progress, A.rc_progress.left, A.rc_progress.top,
       A.rc_progress.right - A.rc_progress.left,
       A.rc_progress.bottom - A.rc_progress.top, TRUE);
@@ -2509,19 +2529,21 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 }
 
 /* ---------- painting ---------- */
-/* A clean pill switch for the Start with Windows setting. */
+/* A clean pill switch for the Start with Windows setting. Borderless,
+   supersampled shapes keep the track and knob smooth at every DPI. */
 static void draw_startup_switch(HDC dc, RECT r, BOOL on, BOOL hover) {
   int h = r.bottom - r.top;
-  COLORREF track = on ? CLR_ACCENT : CLR_PANEL2;
-  COLORREF edge = hover ? (on ? CLR_TEXT : CLR_FAINT)
-                        : (on ? CLR_ACCENT : CLR_BORDER);
-  round_panel(dc, r, h / 2, track, edge);
-  int d = h - S(4);
+  COLORREF track = on
+      ? (hover ? mix_color(CLR_ACCENT, CLR_TEXT, 18) : CLR_ACCENT)
+      : (hover ? mix_color(CLR_PANEL2, CLR_TEXT, 10)
+               : mix_color(CLR_PANEL2, CLR_BG, 35));
+  round_panel(dc, r, h / 2, track, track);
+  int d = h - S(6);
   if (d < S(8)) d = S(8);
-  int x = on ? r.right - S(2) - d : r.left + S(2);
+  int x = on ? r.right - S(3) - d : r.left + S(3);
   int y = r.top + (h - d) / 2;
   RECT knob = { x, y, x + d, y + d };
-  fill_circle(dc, knob, on ? CLR_TEXT : CLR_MUTED);
+  fill_circle(dc, knob, on ? CLR_TEXT : RGB(210, 216, 226));
 }
 
 static void paint(HDC dc, RECT client) {
@@ -2547,7 +2569,7 @@ static void paint(HDC dc, RECT client) {
   if (g_title_hover) {
     int ul_y = A.rc_header.bottom - S(8);
     hline(dc, title.left, ul_y, title.right - title.left,
-        mix_color(CLR_ACCENT, CLR_BG, 15));
+        mix_color(CLR_ACCENT, CLR_BG, 45));
   }
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
@@ -2576,15 +2598,15 @@ static void paint(HDC dc, RECT client) {
     StringCchCopyW(state_label, 96, A.state);
   }
 
-  /* A compact status pill: translucent state tint, a crisp dot and semibold
-     label, centered on the wordmark's cap height rather than the full
-     font box, so Idle sits on the same optical line as Blurt. */
+  /* A compact status pill: soft state tint, no 1px outline and a smooth dot,
+     centered on the wordmark's cap height so Idle sits on the same optical
+     line as Blurt. */
   int pill_h = A.compact ? S(19) : S(22);
   int pill_top = cap_center - pill_h / 2;
   if (pill_top < A.rc_header.top + S(3)) pill_top = A.rc_header.top + S(3);
   if (pill_top + pill_h > A.rc_header.bottom - S(3))
     pill_top = A.rc_header.bottom - S(3) - pill_h;
-  int pill_pad = S(9), dot_d = S(7), dot_gap = S(7), pill_pad_r = S(11);
+  int pill_pad = S(10), dot_d = S(6), dot_gap = S(7), pill_pad_r = S(12);
   int badge_x = A.rc_title.right + S(11);
   int badge_limit = A.rc_boot.left - S(10);
   int badge_w = pill_pad + dot_d + dot_gap +
@@ -2594,35 +2616,30 @@ static void paint(HDC dc, RECT client) {
   RECT badge = { badge_x, pill_top, badge_x + badge_w, pill_top + pill_h };
   A.rc_badge = badge;
 
-  COLORREF pill_fill, pill_edge, pill_ink, pill_dot;
+  COLORREF pill_fill, pill_ink, pill_dot;
   if (A.state_tone == TONE_OK) {
-    pill_fill = mix_color(CLR_PANEL, CLR_OK, 14);
-    pill_edge = mix_color(CLR_PANEL, CLR_OK, 40);
-    pill_ink = mix_color(CLR_TEXT, CLR_OK, 35);
+    pill_fill = mix_color(CLR_PANEL, CLR_OK, 16);
+    pill_ink = mix_color(CLR_TEXT, CLR_OK, 30);
     pill_dot = CLR_OK;
   } else if (A.state_tone == TONE_WARN) {
-    pill_fill = mix_color(CLR_PANEL, CLR_WARN, 14);
-    pill_edge = mix_color(CLR_PANEL, CLR_WARN, 40);
-    pill_ink = mix_color(CLR_TEXT, CLR_WARN, 35);
+    pill_fill = mix_color(CLR_PANEL, CLR_WARN, 16);
+    pill_ink = mix_color(CLR_TEXT, CLR_WARN, 30);
     pill_dot = CLR_WARN;
   } else if (A.state_tone == TONE_ERROR) {
-    pill_fill = mix_color(CLR_PANEL, CLR_DANGER, 14);
-    pill_edge = mix_color(CLR_PANEL, CLR_DANGER, 42);
-    pill_ink = mix_color(CLR_TEXT, CLR_DANGER, 30);
+    pill_fill = mix_color(CLR_PANEL, CLR_DANGER, 16);
+    pill_ink = mix_color(CLR_TEXT, CLR_DANGER, 28);
     pill_dot = CLR_DANGER;
   } else if (A.state_tone == TONE_BUSY) {
     COLORREF violet = RGB(167, 160, 245);
-    pill_fill = mix_color(CLR_PANEL, violet, 15);
-    pill_edge = mix_color(CLR_PANEL, violet, 42);
-    pill_ink = mix_color(CLR_TEXT, violet, 34);
+    pill_fill = mix_color(CLR_PANEL, violet, 16);
+    pill_ink = mix_color(CLR_TEXT, violet, 30);
     pill_dot = violet;
   } else {
-    pill_fill = CLR_PANEL;
-    pill_edge = CLR_BORDER;
-    pill_ink = CLR_MUTED;
-    pill_dot = mix_color(CLR_MUTED, CLR_BG, 35);
+    pill_fill = mix_color(CLR_PANEL, CLR_TEXT, 5);
+    pill_ink = mix_color(CLR_TEXT, CLR_MUTED, 35);
+    pill_dot = mix_color(CLR_MUTED, CLR_TEXT, 25);
   }
-  round_panel(dc, badge, pill_h / 2, pill_fill, pill_edge);
+  round_panel(dc, badge, pill_h / 2, pill_fill, pill_fill);
   int dot_cy = (badge.top + badge.bottom) / 2;
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
@@ -2712,19 +2729,19 @@ static void paint(HDC dc, RECT client) {
     RECT label = { hot_rects[i]->left, hot_label_y,
                    hot_rects[i]->right, hot_label_y + label_draw_h };
     draw_str(dc, hot_names[i], label, A.f_sub,
-        A.capture == hot_ids[i] ? CLR_TEXT : CLR_MUTED,
-        DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        A.capture == hot_ids[i] ? CLR_ACCENT : CLR_MUTED,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 
   draw_str(dc, L"0 delay = fastest possible.", A.rc_msg_hint, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   BOOL hot_all = A.hot_start_ok && A.hot_stop_ok && A.hot_pause_ok && A.hot_resume_ok;
   const wchar_t *hot_hint = A.capture
       ? (A.compact ? L"Esc cancels" : L"Press a key. Esc cancels.")
       : (A.compact ? L"Click a key to change" : L"Click a hotkey to change.");
   draw_str(dc, hot_hint, A.rc_hot_hint, A.f_sub,
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
-      DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   /* Activity banner: a rounded strip with a tone-tinted accent, a small
      event marker and a fixed label so its purpose reads at a glance. */
@@ -2822,6 +2839,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_PROGRESS) {
     RECT r = d->rcItem;
+    if (r.bottom - r.top <= 1) return;
     fill_rect(dc, r, A.b_bg);
     flat_frame(dc, r, CLR_BORDER);
     RECT inner = { r.left + 1, r.top + 1, r.right - 1, r.bottom - 1 };
@@ -2894,20 +2912,22 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
-    int lead = S(10);
+    int pad_x = S(12);
+    int lead = pad_x;
     if (g_click_on) {
-      RECT dot = { d->rcItem.left + S(8), cy - S(3),
-                   d->rcItem.left + S(14), cy + S(3) };
+      RECT dot = { d->rcItem.left + pad_x, cy - S(3),
+                   d->rcItem.left + pad_x + S(6), cy + S(3) };
       fill_circle(dc, dot, CLR_ACCENT);
-      lead = S(18);
+      lead = pad_x + S(10);
     }
+    int chevron_w = S(6);
     RECT tr = { d->rcItem.left + lead, d->rcItem.top,
-                d->rcItem.right - S(20), d->rcItem.bottom };
+                d->rcItem.right - pad_x - chevron_w - S(6), d->rcItem.bottom };
     draw_str(dc, label, tr, A.f_body,
         g_click_on || hot ? CLR_TEXT : CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    int cx = d->rcItem.right - S(10);
+    int cx = d->rcItem.right - pad_x - S(2);
     HPEN pen = CreatePen(PS_SOLID, S(1),
         g_click_on || hot ? CLR_TEXT : CLR_MUTED);
     HGDIOBJ op = SelectObject(dc, pen);
@@ -2920,20 +2940,21 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_ORDER || d->CtlID == ID_TYPING) {
-    fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
     BOOL open = A.order_popup &&
         ((d->CtlID == ID_ORDER && choice_kind == 1) ||
          (d->CtlID == ID_TYPING && choice_kind == 2));
-    flat_frame(dc, d->rcItem, open ? CLR_ACCENT : CLR_BORDER);
+    BOOL hot = A.hover_ctl == (int)d->CtlID;
+    fill_rect(dc, d->rcItem, pressed ? A.b_panel : ((hot || open) ? A.b_panel2 : A.b_panel));
+    flat_frame(dc, d->rcItem, (open || hot) ? CLR_ACCENT : CLR_BORDER);
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
-    RECT tr = { d->rcItem.left + S(8), d->rcItem.top,
-                d->rcItem.right - S(16), d->rcItem.bottom };
+    RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
+                d->rcItem.right - S(20), d->rcItem.bottom };
     draw_str(dc, label, tr, A.f_body, CLR_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    int cx = d->rcItem.right - S(9);
+    int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), CLR_MUTED);
+    HPEN pen = CreatePen(PS_SOLID, S(1), (open || hot) ? CLR_TEXT : CLR_MUTED);
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -2946,18 +2967,20 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   if (d->CtlID == ID_UNIT || d->CtlID == ID_STOP_UNIT) {
     BOOL stop = d->CtlID == ID_STOP_UNIT;
     BOOL dim = stop && !A.autostop_on;
+    BOOL hot = !dim && A.hover_ctl == (int)d->CtlID;
+    BOOL open = A.unit_popup && unit_popup_kind == (stop ? 1 : 0);
     int ui = stop ? A.autostop_unit : A.unit_index;
     if (ui < 0) ui = 0;
     if (ui > 5) ui = 5;
-    fill_rect(dc, d->rcItem, dim ? A.b_panel : (pressed ? A.b_panel : A.b_panel2));
-    flat_frame(dc, d->rcItem, dim ? CLR_FAINT : CLR_BORDER);
+    fill_rect(dc, d->rcItem, dim ? A.b_panel : (pressed ? A.b_panel : ((hot || open) ? A.b_panel2 : A.b_panel)));
+    flat_frame(dc, d->rcItem, dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
-                d->rcItem.right - S(18), d->rcItem.bottom };
+                d->rcItem.right - S(20), d->rcItem.bottom };
     draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, dim ? CLR_FAINT : CLR_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), dim ? CLR_FAINT : CLR_MUTED);
+    HPEN pen = CreatePen(PS_SOLID, S(1), dim ? CLR_FAINT : ((hot || open) ? CLR_TEXT : CLR_MUTED));
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -2968,12 +2991,13 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_POOL) {
-    fill_rect(dc, d->rcItem, pressed ? A.b_panel : A.b_panel2);
-    flat_frame(dc, d->rcItem, pool_popup ? CLR_ACCENT : CLR_BORDER);
+    BOOL hot = A.hover_ctl == ID_POOL;
+    fill_rect(dc, d->rcItem, pressed ? A.b_panel : ((hot || pool_popup) ? A.b_panel2 : A.b_panel));
+    flat_frame(dc, d->rcItem, (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER);
     wchar_t label[96];
     GetWindowTextW(d->hwndItem, label, 96);
-    RECT tr = { d->rcItem.left + S(9), d->rcItem.top,
-                d->rcItem.right - S(18), d->rcItem.bottom };
+    RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
+                d->rcItem.right - S(20), d->rcItem.bottom };
     wchar_t stats[80];
     StringCchPrintfW(stats, 80,
         L"%d chars \x00B7 %d words \x00B7 %d lines",
@@ -2991,7 +3015,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), CLR_MUTED);
+    HPEN pen = CreatePen(PS_SOLID, S(1), (pool_popup || hot) ? CLR_TEXT : CLR_MUTED);
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, cx - S(3), cy - S(1), NULL);
     LineTo(dc, cx, cy + S(2));
@@ -3038,13 +3062,14 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
-/* Track the pointer over the Click steps button so it reads as a button. */
-static LRESULT CALLBACK click_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
+/* Track pointer hover over owner-drawn buttons/dropdowns so they share the
+   same responsive highlight. The subclass id doubles as the control id. */
+static LRESULT CALLBACK hover_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
     LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
   (void)ref;
   if (msg == WM_MOUSEMOVE) {
-    if (A.hover_ctl != ID_CLICKS) {
-      A.hover_ctl = ID_CLICKS;
+    if (A.hover_ctl != (int)id) {
+      A.hover_ctl = (int)id;
       InvalidateRect(hwnd, NULL, TRUE);
     }
     TRACKMOUSEEVENT tme;
@@ -3054,12 +3079,12 @@ static LRESULT CALLBACK click_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
     tme.hwndTrack = hwnd;
     TrackMouseEvent(&tme);
   } else if (msg == WM_MOUSELEAVE) {
-    if (A.hover_ctl == ID_CLICKS) {
+    if (A.hover_ctl == (int)id) {
       A.hover_ctl = 0;
       InvalidateRect(hwnd, NULL, TRUE);
     }
   } else if (msg == WM_NCDESTROY) {
-    RemoveWindowSubclass(hwnd, click_btn_proc, id);
+    RemoveWindowSubclass(hwnd, hover_btn_proc, id);
   }
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
@@ -5353,10 +5378,11 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"A cleaner header: Blurt is now a pure gradient wordmark with no badge "
-         L"icon, still one click from the GitHub page. The ACTIVITY bar starts "
-         L"with its accent stripe, the Auto-stop row has more breathing room, "
-         L"and Click steps reads as the button it is.";
+  return L"Sharper, more consistent UI: the Blurt wordmark is a crisp white-to-blue "
+         L"gradient that responds instantly, the Idle/Running pill sits level with "
+         L"the title, all dropdowns share the same hover highlight, numeric boxes "
+         L"use clean centered padding, and RUN/HOTKEYS spacing and labels are tidier. "
+         L"Update checks keep running 24/7, even after long idle stretches.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6832,9 +6858,23 @@ static BOOL request_update_check(void) {
   ULONGLONG now = GetTickCount64();
   if (last_update_request && now - last_update_request < 15000) return FALSE;
   last_update_request = now;
+  last_update_poll = now; /* count a manual check as fresh activity */
   A.update_manual = TRUE;
   SetEvent(A.update_wake);
   return TRUE;
+}
+
+/* The background updater thread can miss wakes after long sleep/lock spans on
+   some systems. Nudge it from the 1s UI timer so checks keep happening even
+   when Blurt has been idle for days. */
+static void ensure_update_poll(void) {
+  ULONGLONG now = GetTickCount64();
+  DWORD due = (A.update_state == 3) ? 300000 : 60000; /* retry slower on errors */
+  if (!A.update_wake || A.update_ready) return;
+  if (A.update_checking && last_update_poll && now - last_update_poll < 30000) return;
+  if (last_update_poll && now - last_update_poll < due) return;
+  last_update_poll = now;
+  SetEvent(A.update_wake);
 }
 
 static DWORD WINAPI update_thread(LPVOID param) {
@@ -7651,12 +7691,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_APP_UPDATE:
       A.update_checking = FALSE;
       A.update_state = 4;
+      last_update_poll = GetTickCount64();
       about_invalidate();
       if (!A.running) maybe_apply_update();
       break;
     case WM_APP_UP2DATE:
       A.update_checking = FALSE;
       A.update_state = wParam ? 3 : 2;
+      last_update_poll = GetTickCount64();
       about_invalidate();
       set_status(wParam ? L"Could not check for updates." : L"Blurt is up to date.",
           wParam ? TONE_WARN : TONE_MUTED);
@@ -7664,6 +7706,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_TIMER:
       if (wParam == 1) {
         maybe_apply_update();
+        ensure_update_poll();
         if (g_tip_badge && g_tip_owner == A.hwnd && g_tip_hwnd &&
             IsWindowVisible(g_tip_hwnd)) {
           wchar_t live[512];
