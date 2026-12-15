@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.6"
+#define APP_VERSION    L"v1.11.7"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2189,12 +2189,14 @@ static void layout(void) {
       A.rc_loops.right + second_offset + field_w, fy + field_h);
   set_rect(&A.rc_unit, A.rc_seconds.right + unit_gap, fy,
       A.rc_seconds.right + unit_gap + unit_w, fy + field_h);
-  MoveWindow(A.edit_loops, A.rc_loops.left + 1, A.rc_loops.top + 1,
-      A.rc_loops.right - A.rc_loops.left - 2,
-      A.rc_loops.bottom - A.rc_loops.top - 2, TRUE);
-  MoveWindow(A.edit_seconds, A.rc_seconds.left + 1, A.rc_seconds.top + 1,
-      A.rc_seconds.right - A.rc_seconds.left - 2,
-      A.rc_seconds.bottom - A.rc_seconds.top - 2, TRUE);
+  /* Vertically center the single-line edit inside its field for natural alignment. */
+  int num_h = S(18);
+  if (num_h > (field_h - 2)) num_h = field_h - 2;
+  int num_y1 = A.rc_loops.top + (field_h - num_h) / 2;
+  MoveWindow(A.edit_loops, A.rc_loops.left + 1, num_y1,
+      A.rc_loops.right - A.rc_loops.left - 2, num_h, TRUE);
+  MoveWindow(A.edit_seconds, A.rc_seconds.left + 1, num_y1,
+      A.rc_seconds.right - A.rc_seconds.left - 2, num_h, TRUE);
   MoveWindow(A.unit, A.rc_unit.left, A.rc_unit.top,
       A.rc_unit.right - A.rc_unit.left, A.rc_unit.bottom - A.rc_unit.top, TRUE);
   set_rect(&A.rc_inf, A.rc_loops.right + gap, fy, A.rc_loops.right + gap + chk_w, fy + field_h);
@@ -2256,15 +2258,14 @@ static void layout(void) {
   set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
-  MoveWindow(A.edit_stop_mins, A.rc_stop_mins.left + 1, A.rc_stop_mins.top + 1,
-      A.rc_stop_mins.right - A.rc_stop_mins.left - 2,
-      A.rc_stop_mins.bottom - A.rc_stop_mins.top - 2, TRUE);
+  int num_y2 = A.rc_stop_mins.top + (field_h - num_h) / 2;
+  MoveWindow(A.edit_stop_mins, A.rc_stop_mins.left + 1, num_y2,
+      A.rc_stop_mins.right - A.rc_stop_mins.left - 2, num_h, TRUE);
   MoveWindow(A.stop_unit, A.rc_stop_unit.left, A.rc_stop_unit.top,
       A.rc_stop_unit.right - A.rc_stop_unit.left,
       A.rc_stop_unit.bottom - A.rc_stop_unit.top, TRUE);
-  MoveWindow(A.edit_stop_msgs, A.rc_stop_msgs.left + 1, A.rc_stop_msgs.top + 1,
-      A.rc_stop_msgs.right - A.rc_stop_msgs.left - 2,
-      A.rc_stop_msgs.bottom - A.rc_stop_msgs.top - 2, TRUE);
+  MoveWindow(A.edit_stop_msgs, A.rc_stop_msgs.left + 1, num_y2,
+      A.rc_stop_msgs.right - A.rc_stop_msgs.left - 2, num_h, TRUE);
 
   /* Center the whole HOTKEYS block (group label, key labels, buttons and the
      hint) inside the right panel instead of leaving it pinned to the top. */
