@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.7"
+#define APP_VERSION    L"v1.11.8"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -6870,7 +6870,7 @@ static char *http_get(const wchar_t *host, const wchar_t *path, DWORD *out_size)
 static BOOL request_update_check(void) {
   if (!A.update_wake) return FALSE;
   ULONGLONG now = GetTickCount64();
-  if (last_update_request && now - last_update_request < 15000) return FALSE;
+  if (last_update_request && now - last_update_request < 5000) return FALSE;
   last_update_request = now;
   last_update_poll = now; /* count a manual check as fresh activity */
   A.update_manual = TRUE;
@@ -6883,9 +6883,9 @@ static BOOL request_update_check(void) {
    when Blurt has been idle for days. */
 static void ensure_update_poll(void) {
   ULONGLONG now = GetTickCount64();
-  DWORD due = (A.update_state == 3) ? 300000 : 60000; /* retry slower on errors */
+  DWORD due = (A.update_state == 3) ? 30000 : 10000; /* keep checking; retry slower on errors */
   if (!A.update_wake || A.update_ready) return;
-  if (A.update_checking && last_update_poll && now - last_update_poll < 30000) return;
+  if (A.update_checking && last_update_poll && now - last_update_poll < 15000) return;
   if (last_update_poll && now - last_update_poll < due) return;
   last_update_poll = now;
   SetEvent(A.update_wake);
@@ -6894,7 +6894,7 @@ static void ensure_update_poll(void) {
 static DWORD WINAPI update_thread(LPVOID param) {
   (void)param;
   DWORD wait_ms = 0;          /* check immediately on launch */
-  DWORD retry_ms = 60000;
+  DWORD retry_ms = 15000;
   for (;;) {
     DWORD exe_size = 0;
     char *exe;
@@ -6913,14 +6913,14 @@ static DWORD WINAPI update_thread(LPVOID param) {
       /* Back off when GitHub is unreachable or throttling us. */
       if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 1, 0);
       wait_ms = retry_ms;
-      retry_ms = retry_ms < 300000 ? retry_ms * 2 : 300000;
+      retry_ms = retry_ms < 120000 ? retry_ms * 2 : 120000;
       continue;
     }
-    retry_ms = 60000;
+    retry_ms = 15000;
     if (!version_newer(tag, APP_VERSION)) {
       free(tag);
       if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 0, 0);
-      wait_ms = 60000;    /* light no-cache redirect check once a minute */
+      wait_ms = 15000;    /* light no-cache redirect check */
       continue;
     }
     StringCchPrintfW(path, MAX_PATH,
@@ -6931,7 +6931,7 @@ static DWORD WINAPI update_thread(LPVOID param) {
     if (!exe || exe_size < 10000 || exe[0] != 'M' || exe[1] != 'Z') {
       free(exe);
       if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 1, 0);
-      wait_ms = 60000;
+      wait_ms = 15000;
       continue;
     }
     GetTempPathW(MAX_PATH, temp);
@@ -6952,13 +6952,13 @@ static DWORD WINAPI update_thread(LPVOID param) {
         while (A.update_ready) {
           if (WaitForSingleObject(A.update_stop, 1000) == WAIT_OBJECT_0) return 0;
         }
-        wait_ms = 300000;
+        wait_ms = 15000;
         continue;
       }
     }
     free(exe);
     if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 1, 0);
-    wait_ms = 60000;
+    wait_ms = 15000;
   }
   return 0;
 }
