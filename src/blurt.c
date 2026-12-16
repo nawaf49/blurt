@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.17"
+#define APP_VERSION    L"v1.11.18"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1841,7 +1841,7 @@ static void create_tips(void) {
   tip_register(A.btn_copy, L"Copy all Message Pool text to the clipboard");
   tip_register(A.btn_clear, L"Delete all Message Pool text (asks first)");
   StringCchCopyW(A.pool_tip, 192,
-      L"Switch, create, rename, duplicate or delete message pools");
+      L"Switch, create, duplicate, or delete message pools");
   tip_register(A.btn_pool, A.pool_tip);
   tip_register(A.btn_hot_pause, L"Pause an active run");
   tip_register(A.btn_hot_resume, L"Resume a paused run");
@@ -1892,7 +1892,7 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_ORDER, inst, NULL);
   A.btn_typing = CreateWindowExW(0, L"BUTTON", L"Keystrokes", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_TYPING, inst, NULL);
-  A.chk_jitter = CreateWindowExW(0, L"BUTTON", L"Jitter", style,
+  A.chk_jitter = CreateWindowExW(0, L"BUTTON", L"Random", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_JITTER, inst, NULL);
   A.chk_shift = CreateWindowExW(0, L"BUTTON", L"Shift+Enter", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_SHIFT_ENTER, inst, NULL);
@@ -2116,14 +2116,14 @@ static void layout(void) {
   int type_w2 = text_w(mdc, A.f_body, L"Clipboard");
   if (type_w2 > type_w) type_w = type_w2;
   type_w += S(40);
-  int jit_w = text_w(mdc, A.f_sub, L"Jitter") + S(34);
+  int jit_w = text_w(mdc, A.f_sub, L"Random") + S(34);
   int shift_w = text_w(mdc, A.f_sub, L"Shift+Enter") + S(34);
   int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
   int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(44);
   int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
   int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(26);
   int after_w = text_w(mdc, A.f_sub, L"after");
-  int msgs_w = text_w(mdc, A.f_sub, L"msgs");
+  int msgs_w = text_w(mdc, A.f_sub, L"messages");
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
   int stop_val_w = A.compact ? S(46) : S(48);
@@ -2249,7 +2249,7 @@ static void layout(void) {
   int row2_spare = run_w - (order_w + type_w + jit_w + shift_w);
   int row2_gap = row2_spare / 3;
   if (row2_gap < gap2) row2_gap = gap2;
-  /* Keep the Jitter/Shift+Enter pair tight; distribute only the slack before
+  /* Keep the Random/Shift+Enter pair tight; distribute only the slack before
      them so the toggle row doesn't look stretched apart. */
   int tail_gap = gap2;
   if (row2_gap > gap2 + S(10)) {
@@ -2629,14 +2629,14 @@ static void paint(HDC dc, RECT client) {
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
   RECT ver = A.rc_header;
-  ver.left = A.rc_header.right - ver_w - S(4);
+  ver.left = A.rc_header.right - ver_w - S(2);
   A.rc_version = ver;
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
   int switch_w = S(38);
-  int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows") + S(6);
-  int startup_right = ver.left - S(8);
+  int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows") + S(12);
+  int startup_right = ver.left - S(4);
   int startup_left = startup_right - (startup_label_w + S(8) + switch_w);
   set_rect(&A.rc_boot, startup_left, A.rc_header.top, startup_right,
       A.rc_header.bottom);
@@ -2663,7 +2663,7 @@ static void paint(HDC dc, RECT client) {
     pill_top = A.rc_header.bottom - S(3) - pill_h;
   int pill_pad = S(10), dot_d = S(6), dot_gap = S(7), pill_pad_r = S(12);
   int badge_x = A.rc_title.right + S(11);
-  int badge_limit = A.rc_boot.left - S(6);
+  int badge_limit = A.rc_boot.left - S(4);
   int badge_w = pill_pad + dot_d + dot_gap +
       text_w(dc, A.f_chip, state_label) + pill_pad_r;
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
@@ -2750,7 +2750,7 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT msgsl = { A.rc_stop_msgs.right + S(8), A.rc_stop_msgs.top,
                  A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
-  draw_str(dc, L"msgs", msgsl, A.f_sub,
+  draw_str(dc, L"messages", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -2786,7 +2786,7 @@ static void paint(HDC dc, RECT client) {
   /* "0 delay = fastest possible." removed for a cleaner RUN panel. */
   BOOL hot_all = A.hot_start_ok && A.hot_stop_ok && A.hot_pause_ok && A.hot_resume_ok;
   const wchar_t *hot_hint = A.capture
-      ? (A.compact ? L"Esc cancels" : L"Press a key. Esc cancels.")
+      ? (A.compact ? L"Escape cancels" : L"Press a key. Escape cancels.")
       : (A.compact ? L"Click a key to change" : L"Click a hotkey to change.");
   draw_str(dc, hot_hint, A.rc_hot_hint, A.f_sub,
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
@@ -3426,7 +3426,7 @@ static int pool_find_name(const wchar_t *name, int exclude_id) {
 static void pool_default_name(wchar_t *out, size_t cch) {
   int n = 1;
   do {
-    StringCchPrintfW(out, cch, L"Pool %d", n++);
+    StringCchPrintfW(out, cch, L"%d", n++);
   } while (pool_find_name(out, 0) >= 0);
 }
 
@@ -3812,7 +3812,7 @@ static void pools_load(void) {
   if (!loaded || g_pool_count <= 0) {
     config_path(txt, MAX_PATH, L"last.txt");
     wchar_t *legacy = file_read_utf8(txt);
-    pool_add_raw(1, L"Main", legacy ? legacy : L"");
+    pool_add_raw(1, L"1", legacy ? legacy : L"");
     free(legacy);
     g_pool_index = 0;
   } else {
@@ -3968,17 +3968,8 @@ static void pool_duplicate(int idx) {
   if (idx < 0 || idx >= g_pool_count) return;
   pool_sync_current();
   Pool *src = &g_pools[idx];
-  const wchar_t *orig = src->name ? src->name : L"Pool";
-  wchar_t name[64], base[64];
-  StringCchCopyW(base, 64, orig);
-  StringCchCopyW(name, 64, base);
-  StringCchCatW(name, 64, L" copy");
-  if (pool_find_name(name, 0) >= 0) {
-    for (int n = 2; n < 1000; n++) {
-      StringCchPrintfW(name, 64, L"%s copy %d", base, n);
-      if (pool_find_name(name, 0) < 0) break;
-    }
-  }
+  wchar_t name[64];
+  pool_default_name(name, 64);
   int newidx = g_pool_count;
   if (!pool_add_raw(0, name, src->text ? src->text : L"")) {
     set_status(L"Could not duplicate the Message Pool.", TONE_ERROR);
@@ -4282,8 +4273,9 @@ static void pool_row_icon_rects(RECT row, RECT *ren, RECT *dup, RECT *del) {
   dup->left = dup->right - bw;
   dup->top = del->top;
   dup->bottom = del->bottom;
-  ren->right = dup->left - S(2);
-  ren->left = ren->right - bw;
+  /* Rename disabled. */
+  ren->right = dup->left;
+  ren->left = ren->right;
   ren->top = del->top;
   ren->bottom = del->bottom;
 }
@@ -4309,36 +4301,21 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
 
     RECT ren, dup, del;
     pool_row_icon_rects(row, &ren, &dup, &del);
-    int text_right = ren.left - S(4);
+    int text_right = dup.left - S(4);
     RECT tr = { row.left + S(26), row.top, text_right, row.bottom };
-    draw_str(dc, g_pools[i].name ? g_pools[i].name : L"Pool", tr, A.f_body,
+    draw_str(dc, g_pools[i].name ? g_pools[i].name : L"1", tr, A.f_body,
         i == g_pool_index ? CLR_TEXT : CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-    BOOL ren_hot = hover && pool_action == 2;
     BOOL dup_hot = hover && pool_action == 5;
     BOOL del_hot = hover && pool_action == 3;
-    if (ren_hot) fill_rect(dc, ren, A.b_accent_soft);
     if (dup_hot) fill_rect(dc, dup, A.b_accent_soft);
     if (del_hot) fill_rect(dc, del, A.b_danger_bg);
-    HPEN pen = CreatePen(PS_SOLID, S(1),
-        ren_hot ? CLR_ACCENT : CLR_FAINT);
+    HPEN pen = CreatePen(PS_SOLID, S(1), dup_hot ? CLR_ACCENT : CLR_FAINT);
     HGDIOBJ op = SelectObject(dc, pen);
-    int mx = (ren.left + ren.right) / 2;
-    int my = (ren.top + ren.bottom) / 2;
-    MoveToEx(dc, mx - S(4), my + S(4), NULL);
-    LineTo(dc, mx + S(4), my - S(4));
-    MoveToEx(dc, mx + S(2), my - S(4), NULL);
-    LineTo(dc, mx + S(4), my - S(4));
-    LineTo(dc, mx + S(4), my - S(2));
-    SelectObject(dc, op);
-    DeleteObject(pen);
-
-    pen = CreatePen(PS_SOLID, S(1), dup_hot ? CLR_ACCENT : CLR_FAINT);
-    op = SelectObject(dc, pen);
     HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    mx = (dup.left + dup.right) / 2;
-    my = (dup.top + dup.bottom) / 2;
+    int mx = (dup.left + dup.right) / 2;
+    int my = (dup.top + dup.bottom) / 2;
     Rectangle(dc, mx - S(4), my - S(2), mx + S(2), my + S(4));
     Rectangle(dc, mx - S(1), my - S(4), mx + S(5), my + S(2));
     SelectObject(dc, ob);
@@ -4365,7 +4342,7 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
   if (pool_hover == g_pool_count) fill_rect(dc, foot, A.b_accent_soft);
   if (g_pool_count > 0) hline(dc, 1, pool_footer_y, rc.right - 2, CLR_BORDER);
   RECT ftr = { foot.left + S(26), foot.top, foot.right - S(10), foot.bottom };
-  draw_str(dc, L"+ New Pool", ftr, A.f_body, CLR_ACCENT,
+  draw_str(dc, L"+ New Message Pool", ftr, A.f_body, CLR_ACCENT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   if (scroll) {
@@ -4402,8 +4379,7 @@ static int pool_popup_hit(HWND hwnd, int x, int y, int *action) {
   RECT ren, dup, del;
   pool_row_icon_rects(row, &ren, &dup, &del);
   POINT pt = { x, y };
-  if (PtInRect(&ren, pt)) *action = 2;
-  else if (PtInRect(&dup, pt)) *action = 5;
+  if (PtInRect(&dup, pt)) *action = 5;
   else if (PtInRect(&del, pt)) *action = 3;
   else *action = 1;
   return idx;
@@ -4424,21 +4400,13 @@ static void pool_popup_start_new(void) {
   close_pool_popup();
   wchar_t def[64];
   pool_default_name(def, 64);
-  if (pool_name_show(A.hwnd, L"New Message Pool", def, 0))
-    pool_create(pool_name_value, TRUE);
-  else
-    SetFocus(A.text);
+  pool_create(def, TRUE);
+  SetFocus(A.text);
 }
 
 static void pool_popup_start_rename(int idx) {
-  if (idx < 0 || idx >= g_pool_count) return;
-  wchar_t init[64];
-  StringCchCopyW(init, 64, g_pools[idx].name ? g_pools[idx].name : L"Pool");
-  int id = g_pools[idx].id;
-  close_pool_popup();
-  if (pool_name_show(A.hwnd, L"Rename Message Pool", init, id))
-    pool_rename(idx, pool_name_value);
-  SetFocus(A.text);
+  (void)idx;
+  /* Renaming disabled: configs are auto-numbered. */
 }
 
 static void pool_popup_start_duplicate(int idx) {
@@ -4472,8 +4440,7 @@ static void pool_popup_activate(int idx, int action) {
     return;
   }
   if (idx < 0 || idx >= g_pool_count) return;
-  if (action == 2) pool_popup_start_rename(idx);
-  else if (action == 3) pool_popup_start_delete(idx);
+  if (action == 3) pool_popup_start_delete(idx);
   else if (action == 5) pool_popup_start_duplicate(idx);
   else {
     close_pool_popup();
@@ -5427,8 +5394,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI cleanup: uniform blue hover on action buttons, removed RUN/HOTKEYS headers and delay hint, "
-         L"and fixed Start with Windows label clipping with consistent panel styling.";
+  return L"UI cleanup: Random label, full Start with Windows text, no abbreviations, "
+         L"and auto-numbered message pools with renaming removed.";
 }
 
 static void about_layout(HWND hwnd) {
