@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.11"
+#define APP_VERSION    L"v1.11.12"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1613,7 +1613,7 @@ static void apply_fonts(void) {
                        A.edit_stop_msgs };
   for (int i = 0; i < 4; i++) {
     SendMessageW(numerics[i], EM_SETMARGINS,
-        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
+        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(12), S(12)));
     SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
     center_numeric_edit(numerics[i]);
   }
@@ -2138,9 +2138,9 @@ static void layout(void) {
   int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
   int hint_h = A.compact ? S(17) : S(18);
-  int hint_gap = A.compact ? S(12) : S(14);
-  int field_gap = A.compact ? S(18) : S(20);
-  int row_gap = A.compact ? S(16) : S(18);
+  int hint_gap = A.compact ? S(14) : S(16);
+  int field_gap = A.compact ? S(20) : S(22);
+  int row_gap = A.compact ? S(18) : S(20);
   int group_h = group_label + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
       field_h + hint_gap + hint_h + S(2);
@@ -5434,8 +5434,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Final polish: all 4 numeric inputs now use 10px side padding with natural centering, "
-         L"and RUN/HOTKEYS rows get a bit more vertical breathing room.";
+  return L"Final polish: all 4 numeric inputs use a bit more side padding with natural centering, "
+         L"and RUN/HOTKEYS rows get subtle extra breathing room.";
 }
 
 static void about_layout(HWND hwnd) {
