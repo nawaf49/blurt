@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.16"
+#define APP_VERSION    L"v1.11.17"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2629,14 +2629,14 @@ static void paint(HDC dc, RECT client) {
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
   RECT ver = A.rc_header;
-  ver.left = A.rc_header.right - ver_w - S(10);
+  ver.left = A.rc_header.right - ver_w - S(4);
   A.rc_version = ver;
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-  int switch_w = S(36);
-  int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows");
-  int startup_right = ver.left - S(12);
+  int switch_w = S(38);
+  int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows") + S(6);
+  int startup_right = ver.left - S(8);
   int startup_left = startup_right - (startup_label_w + S(8) + switch_w);
   set_rect(&A.rc_boot, startup_left, A.rc_header.top, startup_right,
       A.rc_header.bottom);
@@ -2663,7 +2663,7 @@ static void paint(HDC dc, RECT client) {
     pill_top = A.rc_header.bottom - S(3) - pill_h;
   int pill_pad = S(10), dot_d = S(6), dot_gap = S(7), pill_pad_r = S(12);
   int badge_x = A.rc_title.right + S(11);
-  int badge_limit = A.rc_boot.left - S(10);
+  int badge_limit = A.rc_boot.left - S(6);
   int badge_w = pill_pad + dot_d + dot_gap +
       text_w(dc, A.f_chip, state_label) + pill_pad_r;
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
@@ -2714,7 +2714,7 @@ static void paint(HDC dc, RECT client) {
               A.rc_header.bottom };
   draw_str(dc, L"Start with Windows", sl, A.f_sub,
       g_startup_hover ? CLR_TEXT : (A.autostart ? CLR_TEXT : CLR_MUTED),
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   draw_startup_switch(dc, sw, A.autostart, g_startup_hover);
 
   if (A.find_open) {
@@ -3097,7 +3097,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   GetWindowTextW(d->hwndItem, label, 96);
   BOOL capturing = (A.capture == d->CtlID);
   BOOL hot = A.hover_ctl == (int)d->CtlID;
-  HBRUSH bg = capturing ? A.b_accent : (pressed ? A.b_accent_soft : (hot ? A.b_panel2 : A.b_panel2));
+  HBRUSH bg = capturing ? A.b_accent : (pressed ? A.b_accent_soft : (hot ? A.b_panel2 : A.b_panel));
   COLORREF border = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : CLR_BORDER);
   COLORREF fg = capturing ? CLR_DARK : CLR_TEXT;
   fill_rect(dc, d->rcItem, bg);
@@ -5428,7 +5428,7 @@ static COLORREF about_status_color(void) {
 
 static const wchar_t *about_whats_new(void) {
   return L"UI cleanup: uniform blue hover on action buttons, removed RUN/HOTKEYS headers and delay hint, "
-         L"and a smoother natural Start with Windows toggle with consistent panel styling.";
+         L"and fixed Start with Windows label clipping with consistent panel styling.";
 }
 
 static void about_layout(HWND hwnd) {
