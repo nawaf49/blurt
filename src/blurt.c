@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.14"
+#define APP_VERSION    L"v1.11.15"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2591,15 +2591,17 @@ static void draw_startup_switch(HDC dc, RECT r, BOOL on, BOOL hover) {
   int h = r.bottom - r.top;
   COLORREF track = on
       ? (hover ? mix_color(CLR_ACCENT, CLR_TEXT, 18) : CLR_ACCENT)
-      : (hover ? mix_color(CLR_PANEL2, CLR_TEXT, 10)
-               : mix_color(CLR_PANEL2, CLR_BG, 35));
+      : (hover ? mix_color(CLR_PANEL2, CLR_TEXT, 12)
+               : mix_color(CLR_PANEL2, CLR_BG, 45));
+  /* Anti-aliased track + knob (supersampled) for crisp edges at any DPI. */
   round_panel(dc, r, h / 2, track, track);
   int d = h - S(6);
   if (d < S(8)) d = S(8);
   int x = on ? r.right - S(3) - d : r.left + S(3);
   int y = r.top + (h - d) / 2;
   RECT knob = { x, y, x + d, y + d };
-  fill_circle(dc, knob, on ? CLR_TEXT : RGB(210, 216, 226));
+  /* soft edge keeps the thumb crisp against the track */
+  fill_circle(dc, knob, on ? RGB(245, 248, 252) : RGB(214, 220, 230));
 }
 
 static void paint(HDC dc, RECT client) {
@@ -2720,8 +2722,7 @@ static void paint(HDC dc, RECT client) {
   }
 
   fill_rect(dc, A.rc_editor, A.b_edit);
-  COLORREF editor_edge = A.paused ? CLR_WARN
-      : ((A.running || GetFocus() == A.text) ? CLR_ACCENT : CLR_BORDER);
+  COLORREF editor_edge = A.paused ? CLR_WARN : CLR_BORDER;
   flat_frame(dc, A.rc_editor, editor_edge);
   vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
         A.rc_editor.bottom - A.rc_editor.top - 2, CLR_FAINT);
@@ -2792,28 +2793,18 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  /* Activity banner: a rounded strip with a tone-tinted accent, a small
-     event marker and a fixed label so its purpose reads at a glance. */
+  /* Activity banner: same neutral panel treatment as other containers. */
   COLORREF tone = tone_color(A.status_tone);
   BOOL muted = A.status_tone == TONE_MUTED;
-  int radius = S(8);
-  COLORREF banner_fill = muted ? CLR_BANNER : mix_color(CLR_BANNER, tone, 12);
-  COLORREF banner_edge = muted ? CLR_BANNER_EDGE
-                               : mix_color(CLR_BANNER_EDGE, tone, 45);
-  round_panel(dc, A.rc_status, radius, banner_fill, banner_edge);
+  COLORREF banner_fill = muted ? CLR_PANEL : mix_color(CLR_PANEL, tone, 8);
+  HBRUSH bfill = CreateSolidBrush(banner_fill);
+  fill_rect(dc, A.rc_status, bfill);
+  DeleteObject(bfill);
+  flat_frame(dc, A.rc_status, CLR_BORDER);
 
-  int pad_x = A.compact ? S(10) : S(14);
-  int pad_y = A.compact ? S(5) : S(7);
-  COLORREF accent = muted ? mix_color(CLR_MUTED, CLR_BANNER, 30)
-                          : mix_color(tone, CLR_BANNER, 15);
-  int stripe_w = S(3);
-  RECT stripe = { A.rc_status.left + pad_x, A.rc_status.top + pad_y,
-                  A.rc_status.left + pad_x + stripe_w,
-                  A.rc_status.bottom - pad_y };
-  round_panel(dc, stripe, stripe_w, accent, accent);
-
+  int pad_x = A.compact ? S(10) : S(12);
   int cy = (A.rc_status.top + A.rc_status.bottom) / 2;
-  int x = stripe.right + S(12);
+  int x = A.rc_status.left + pad_x;
   int label_w = text_w(dc, A.f_chip, L"ACTIVITY");
   RECT label = { x, A.rc_status.top, x + label_w, A.rc_status.bottom };
   draw_str(dc, L"ACTIVITY", label, A.f_chip, CLR_MUTED,
@@ -2822,7 +2813,7 @@ static void paint(HDC dc, RECT client) {
   int div_x = label.right + S(10);
   int div_h = A.compact ? S(12) : S(16);
   vline(dc, div_x, cy - div_h / 2, div_h,
-      mix_color(CLR_BANNER_EDGE, CLR_TEXT, 20));
+      mix_color(CLR_BORDER, CLR_TEXT, 18));
 
   RECT event_text = { div_x + S(10), A.rc_status.top,
                       A.rc_status.right - pad_x, A.rc_status.bottom };
@@ -5436,8 +5427,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Layout polish: aggressively tightened the header and activity dead gaps "
-         L"so the toolbar and status bar sit close to the editor/panels.";
+  return L"Visual consistency: smoother anti-aliased startup toggle, neutral panel borders, "
+         L"and ACTIVITY bar matched to the same corner radius as other panels.";
 }
 
 static void about_layout(HWND hwnd) {
