@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.19"
+#define APP_VERSION    L"v1.11.20"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2104,11 +2104,11 @@ static void layout(void) {
 
   int pad = A.compact ? S(8) : S(12);
   int label_h = A.compact ? S(10) : S(12);
-  int field_h = A.compact ? S(22) : S(26);
+  int field_h = A.compact ? S(20) : S(24);
   int group_label = A.compact ? S(10) : S(16);
-  int field_w = A.compact ? S(44) : S(52);
+  int field_w = A.compact ? S(38) : S(44);
   int unit_w = A.compact ? S(76) : S(86);
-  int second_offset = A.compact ? S(84) : S(108);
+  int second_offset = A.compact ? S(74) : S(96);
   int unit_gap = A.compact ? S(14) : S(18);
   HDC mdc = GetDC(A.hwnd);
   int order_w = text_w(mdc, A.f_body, A.compact ? L"Seq" : L"Sequential") + S(42);
@@ -2126,7 +2126,7 @@ static void layout(void) {
   int msgs_w = text_w(mdc, A.f_sub, L"messages");
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
-  int stop_val_w = A.compact ? S(38) : S(42);
+  int stop_val_w = A.compact ? S(34) : S(38);
   int row3_sep = A.compact ? S(10) : S(14);
   int row4_sep = A.compact ? S(8) : S(10); /* compact; keeps side-by-side layout */
   int row4_gap = A.compact ? S(4) : S(6);
@@ -2742,7 +2742,8 @@ static void paint(HDC dc, RECT client) {
           A.rc_card.right - A.rc_card.left - sep * 2, CLR_BORDER);
   }
 
-  int label_y = A.rc_msg.top + gl + vo;
+  int label_y = A.rc_loops.top - label_draw_h - S(2);
+  if (label_y < A.rc_msg.top) label_y = A.rc_msg.top;
   RECT after = { A.rc_autostop.right + S(8), A.rc_stop_mins.top,
                  A.rc_stop_mins.left - S(3), A.rc_stop_mins.bottom };
   draw_str(dc, L"after", after, A.f_sub,
@@ -5394,8 +5395,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Layout fix: restored compact side-by-side RUN/HOTKEYS layout with balanced spacing, "
-         L"while keeping Random/messages/auto-numbered configs and full Start with Windows label.";
+  return L"Layout fix: restored Loops/Delay labels, compact numeric inputs, and kept messages text "
+         L"with the balanced side-by-side RUN/HOTKEYS layout.";
 }
 
 static void about_layout(HWND hwnd) {
