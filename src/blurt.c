@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.8"
+#define APP_VERSION    L"v1.11.9"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1588,6 +1588,7 @@ static void init_fonts(void) {
   A.f_num = make_font(10, FW_NORMAL, L"Segoe UI");
 }
 
+static void center_numeric_edit(HWND edit);
 static void apply_fonts(void) {
   SendMessageW(A.text, WM_SETFONT, (WPARAM)A.f_mono, TRUE);
   SendMessageW(A.gutter, WM_SETFONT, (WPARAM)A.f_mono, TRUE);
@@ -1612,6 +1613,7 @@ static void apply_fonts(void) {
     SendMessageW(numerics[i], EM_SETMARGINS,
         EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
     SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
+    center_numeric_edit(numerics[i]);
   }
   if (A.find_edit) SendMessageW(A.find_edit, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.find_prev, WM_SETFONT, (WPARAM)A.f_button, TRUE);
@@ -1983,6 +1985,32 @@ static void set_rect(RECT *r, int l, int t, int right, int bottom) {
   r->left = l; r->top = t; r->right = right; r->bottom = bottom;
 }
 
+static void center_numeric_edit(HWND edit) {
+  if (!edit || !IsWindow(edit)) return;
+  RECT cr; GetClientRect(edit, &cr);
+  if ((cr.right - cr.left) < 10 || (cr.bottom - cr.top) < 10) return;
+  HDC dc = GetDC(edit);
+  if (!dc) return;
+  HFONT f = (HFONT)SendMessageW(edit, WM_GETFONT, 0, 0);
+  HGDIOBJ of = f ? SelectObject(dc, f) : NULL;
+  TEXTMETRICW tm; ZeroMemory(&tm, sizeof(tm)); GetTextMetricsW(dc, &tm);
+  if (of) SelectObject(dc, of);
+  ReleaseDC(edit, dc);
+  int th = tm.tmHeight > 0 ? (int)tm.tmHeight : (cr.bottom - cr.top - 2);
+  int ch = cr.bottom - cr.top;
+  int top = (ch - th) / 2;
+  if (top < 1) top = 1;
+  int bottom = top + th + 2;
+  if (bottom > ch - 1) bottom = ch - 1;
+  RECT ir;
+  ir.left = S(10);
+  ir.right = (cr.right - cr.left) - S(10);
+  if (ir.right < ir.left + S(8)) ir.right = cr.right - cr.left - 2;
+  ir.top = top;
+  ir.bottom = bottom;
+  SendMessageW(edit, EM_SETRECTNP, 0, (LPARAM)&ir);
+}
+
 static void layout(void) {
   RECT rc;
   GetClientRect(A.hwnd, &rc);
@@ -2087,9 +2115,9 @@ static void layout(void) {
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
   int stop_val_w = A.compact ? S(46) : S(48);
-  int row3_sep = A.compact ? S(14) : S(18);
-  int row4_sep = A.compact ? S(14) : S(18);
-  int row4_gap = S(12);
+  int row3_sep = A.compact ? S(16) : S(22);
+  int row4_sep = A.compact ? S(18) : S(26); /* more breathing room before Tray */
+  int row4_gap = S(14);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
   int autostop_w = auto_w + S(10) + after_w + row4_gap + stop_val_w +
@@ -2101,13 +2129,13 @@ static void layout(void) {
   if (run_w < row2_w) run_w = row2_w;
   if (run_w < row3_w) run_w = row3_w;
   if (run_w < row4_w) run_w = row4_w;
-  int hot_gap = A.compact ? S(8) : S(10);
+  int hot_gap = A.compact ? S(10) : S(12);
   int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
   int hint_h = A.compact ? S(17) : S(18);
-  int hint_gap = A.compact ? S(4) : S(6);
-  int field_gap = A.compact ? S(12) : S(14);
-  int row_gap = A.compact ? S(8) : S(10);
+  int hint_gap = A.compact ? S(6) : S(8);
+  int field_gap = A.compact ? S(14) : S(16);
+  int row_gap = A.compact ? S(10) : S(12);
   int group_h = group_label + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
       field_h + hint_gap + hint_h + S(2);
@@ -2254,7 +2282,7 @@ static void layout(void) {
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
   set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
-  int msgs_x = A.rc_stop_unit.right + S(10);
+  int msgs_x = A.rc_stop_unit.right + row4_gap;
   set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
@@ -2266,6 +2294,10 @@ static void layout(void) {
       A.rc_stop_unit.bottom - A.rc_stop_unit.top, TRUE);
   MoveWindow(A.edit_stop_msgs, A.rc_stop_msgs.left + 1, num_y2,
       A.rc_stop_msgs.right - A.rc_stop_msgs.left - 2, num_h, TRUE);
+  center_numeric_edit(A.edit_loops);
+  center_numeric_edit(A.edit_seconds);
+  center_numeric_edit(A.edit_stop_mins);
+  center_numeric_edit(A.edit_stop_msgs);
 
   /* Center the whole HOTKEYS block (group label, key labels, buttons and the
      hint) inside the right panel instead of leaving it pinned to the top. */
@@ -5392,11 +5424,9 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Sharper, more consistent UI: Blurt now uses a crisp white-to-blue wordmark "
-         L"with no underline, the Idle/Running pill sits level with the title, every "
-         L"dropdown shares the same hover highlight, numeric boxes use clean 10px "
-         L"padding and centered text, and RUN/HOTKEYS spacing and labels are tidier. "
-         L"Update checks keep running 24/7, even after long idle stretches.";
+  return L"UI polish: all 4 numeric inputs now share identical bright text, font, 10px padding, "
+         L"and true vertical centering. RUN and HOTKEYS rows got extra breathing room, "
+         L"and update checks keep running aggressively in the background 24/7.";
 }
 
 static void about_layout(HWND hwnd) {
