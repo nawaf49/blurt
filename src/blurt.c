@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.9"
+#define APP_VERSION    L"v1.11.10"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1416,8 +1416,10 @@ static void refresh_run_options(void) {
   if (A.chk_focus) InvalidateRect(A.chk_focus, NULL, TRUE);
   if (A.chk_tray) InvalidateRect(A.chk_tray, NULL, TRUE);
   if (A.chk_autostop) InvalidateRect(A.chk_autostop, NULL, TRUE);
-  if (A.edit_stop_mins) EnableWindow(A.edit_stop_mins, A.autostop_on);
-  if (A.edit_stop_msgs) EnableWindow(A.edit_stop_msgs, A.autostop_on);
+  /* Keep numeric edits enabled so all 4 inputs look/feel identical.
+     Auto-stop logic only applies values when A.autostop_on is true. */
+  if (A.edit_stop_mins) EnableWindow(A.edit_stop_mins, TRUE);
+  if (A.edit_stop_msgs) EnableWindow(A.edit_stop_msgs, TRUE);
   if (A.stop_unit) {
     EnableWindow(A.stop_unit, A.autostop_on);
     InvalidateRect(A.stop_unit, NULL, TRUE);
@@ -1611,7 +1613,7 @@ static void apply_fonts(void) {
                        A.edit_stop_msgs };
   for (int i = 0; i < 4; i++) {
     SendMessageW(numerics[i], EM_SETMARGINS,
-        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
+        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(12), S(12)));
     SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
     center_numeric_edit(numerics[i]);
   }
@@ -1999,12 +2001,13 @@ static void center_numeric_edit(HWND edit) {
   int th = tm.tmHeight > 0 ? (int)tm.tmHeight : (cr.bottom - cr.top - 2);
   int ch = cr.bottom - cr.top;
   int top = (ch - th) / 2;
-  if (top < 1) top = 1;
-  int bottom = top + th + 2;
-  if (bottom > ch - 1) bottom = ch - 1;
+  if (top < 2) top = 2; /* clean visual centering for single-line numbers */
+  int bottom = top + th;
+  if (bottom > ch - 2) bottom = ch - 2;
+  if (bottom <= top + 8) bottom = ch - 2;
   RECT ir;
-  ir.left = S(10);
-  ir.right = (cr.right - cr.left) - S(10);
+  ir.left = S(12);
+  ir.right = (cr.right - cr.left) - S(12);
   if (ir.right < ir.left + S(8)) ir.right = cr.right - cr.left - 2;
   ir.top = top;
   ir.bottom = bottom;
@@ -2115,9 +2118,9 @@ static void layout(void) {
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
   int stop_val_w = A.compact ? S(46) : S(48);
-  int row3_sep = A.compact ? S(16) : S(22);
-  int row4_sep = A.compact ? S(18) : S(26); /* more breathing room before Tray */
-  int row4_gap = S(14);
+  int row3_sep = A.compact ? S(18) : S(24);
+  int row4_sep = A.compact ? S(20) : S(30); /* more breathing room before Tray */
+  int row4_gap = S(16);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
   int autostop_w = auto_w + S(10) + after_w + row4_gap + stop_val_w +
@@ -2129,13 +2132,13 @@ static void layout(void) {
   if (run_w < row2_w) run_w = row2_w;
   if (run_w < row3_w) run_w = row3_w;
   if (run_w < row4_w) run_w = row4_w;
-  int hot_gap = A.compact ? S(10) : S(12);
+  int hot_gap = A.compact ? S(12) : S(14);
   int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
   int hint_h = A.compact ? S(17) : S(18);
-  int hint_gap = A.compact ? S(6) : S(8);
+  int hint_gap = A.compact ? S(8) : S(10);
   int field_gap = A.compact ? S(14) : S(16);
-  int row_gap = A.compact ? S(10) : S(12);
+  int row_gap = A.compact ? S(12) : S(14);
   int group_h = group_label + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
       field_h + hint_gap + hint_h + S(2);
@@ -3498,6 +3501,11 @@ static void profile_apply(Pool *p) {
   }
   A.syncing_stop = FALSE;
   if (A.stop_unit) SetWindowTextW(A.stop_unit, UNIT_NAMES[A.autostop_unit]);
+  /* Keep all 4 numeric inputs enabled/styled identically. */
+  if (A.edit_stop_mins) { EnableWindow(A.edit_stop_mins, TRUE); center_numeric_edit(A.edit_stop_mins); }
+  if (A.edit_stop_msgs) { EnableWindow(A.edit_stop_msgs, TRUE); center_numeric_edit(A.edit_stop_msgs); }
+  center_numeric_edit(A.edit_loops);
+  center_numeric_edit(A.edit_seconds);
   if (A.edit_seconds) {
     wchar_t buf[32];
     StringCchCopyW(buf, 32, p->p_seconds[0] ? p->p_seconds : L"0");
@@ -5424,9 +5432,9 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI polish: all 4 numeric inputs now share identical bright text, font, 10px padding, "
-         L"and true vertical centering. RUN and HOTKEYS rows got extra breathing room, "
-         L"and update checks keep running aggressively in the background 24/7.";
+  return L"Numeric polish: Auto-stop inputs now match Loops/Delay brightness and styling, "
+         L"all 4 numeric boxes use 12px padding with cleaner vertical centering, "
+         L"and RUN/HOTKEYS spacing is roomier and more even.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -7305,9 +7313,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       BOOL numeric = ctl == A.edit_loops || ctl == A.edit_seconds ||
           ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs;
       BOOL input = editor || numeric;
-      /* Keep numeric inputs visually identical (brightness/font/bg) even when
-         disabled; only non-input disabled text is dimmed. */
-      SetTextColor(dc, (!numeric && !enabled) ? CLR_FAINT : CLR_TEXT);
+      /* Keep all inputs readable; numeric inputs must always match Loops/Delay. */
+      SetTextColor(dc, (numeric || enabled) ? CLR_TEXT : CLR_FAINT);
       SetBkColor(dc, input ? CLR_EDIT : CLR_BG);
       return (LRESULT)(input ? A.b_edit : A.b_bg);
     }
