@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.20"
+#define APP_VERSION    L"v1.11.21"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1685,6 +1685,10 @@ static void tip_hide(void) {
   g_tip_badge = FALSE;
 }
 
+static BOOL tip_blocked(void) {
+  return pool_popup != NULL || A.unit_popup != NULL || A.order_popup != NULL;
+}
+
 static const wchar_t *tip_lookup(HWND tool) {
   for (int i = 0; i < g_tip_count; i++)
     if (g_tips[i].tool == tool) return g_tips[i].text;
@@ -1694,7 +1698,7 @@ static const wchar_t *tip_lookup(HWND tool) {
 /* Show a tip just below its tool (above it when there is no room below). The
    tip has no lifetime timer: it stays until the pointer leaves the tool. */
 static void tip_show_at(const wchar_t *text, const RECT *tool, HWND owner) {
-  if (!g_tip_hwnd || !text || !*text) return;
+  if (!g_tip_hwnd || !text || !*text || tip_blocked()) { tip_hide(); return; }
   StringCchCopyW(g_tip_text, 512, text);
   g_tip_owner = owner;
 
@@ -2057,8 +2061,8 @@ static void layout(void) {
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
 
-  /* Tight top gap: header -> Message Pool bar matches toolbar -> editor. */
-  int header_gap = A.compact ? S(4) : S(6);
+  /* No gap: header row sits flush with the Message Pool bar below. */
+  int header_gap = 0;
   int toolbar_y = A.rc_header.bottom + header_gap;
   set_rect(&A.rc_toolbar, m, toolbar_y, W - m, toolbar_y + toolbar_h);
 
@@ -3043,7 +3047,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
                 d->rcItem.right - S(22), d->rcItem.bottom };
     wchar_t stats[80];
     StringCchPrintfW(stats, 80,
-        L"%d chars \x00B7 %d words \x00B7 %d lines",
+        L"%d characters \x00B7 %d words \x00B7 %d lines",
         A.chars, A.words, A.lines);
     int stats_w = text_w(dc, A.f_sub, stats);
     int stats_right = d->rcItem.right - S(24);
@@ -3859,8 +3863,8 @@ static void refresh_pool_tooltip(void) {
   Pool *p = pool_current();
   const wchar_t *name = (p && p->name && p->name[0]) ? p->name : L"Message Pool";
   StringCchPrintfW(A.pool_tip, 192,
-      L"%s\n%d chars \x00B7 %d words \x00B7 %d lines\n"
-      L"Switch, create, rename, duplicate or delete message pools",
+      L"%s\n%d characters \x00B7 %d words \x00B7 %d lines\n"
+      L"Switch, create, duplicate, or delete message pools.",
       name, A.chars, A.words, A.lines);
   tip_refresh(A.btn_pool);
 }
@@ -3927,7 +3931,7 @@ static void pool_rename(int idx, const wchar_t *name) {
   refresh_pool_label();
   pools_save();
   wchar_t msg[160];
-  StringCchPrintfW(msg, 160, L"Renamed Message Pool to \"%s\".", name);
+  StringCchPrintfW(msg, 160, L"Message Pool name set to \"%s\".", name);
   set_status(msg, TONE_OK);
 }
 
@@ -4546,7 +4550,6 @@ static LRESULT CALLBACK pool_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
       }
       if (wp == VK_F2) {
-        if (row >= 0 && row < g_pool_count) pool_popup_start_rename(row);
         return 0;
       }
       if ((GetKeyState(VK_CONTROL) & 0x8000) && (wp == 'D' || wp == 'd')) {
@@ -4586,6 +4589,7 @@ static void close_pool_popup(void) {
 }
 
 static void open_pool_popup(void) {
+  tip_hide();
   if (pool_popup) { close_pool_popup(); return; }
   if (g_pool_count <= 0) return;
   close_choice_popup();
@@ -5021,6 +5025,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 }
 
 static void open_unit_popup(int kind) {
+  tip_hide();
   if (A.unit_popup) {
     BOOL same = unit_popup_kind == kind;
     close_unit_popup();
@@ -5205,6 +5210,7 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 }
 
 static void open_choice_popup(int kind, HWND anchor) {
+  tip_hide();
   if (A.order_popup) {
     BOOL same = choice_kind == kind;
     close_choice_popup();
@@ -5395,8 +5401,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Layout fix: restored Loops/Delay labels, compact numeric inputs, and kept messages text "
-         L"with the balanced side-by-side RUN/HOTKEYS layout.";
+  return L"UI polish: hid tooltips while dropdowns are open, removed header gap, spelled out characters, "
+         L"and kept auto-numbered configs with renaming disabled.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -7632,6 +7638,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       else if (wParam == 4) resume_typing();
       break;
     case WM_APP_TIP_SHOW: {
+      if (tip_blocked()) { tip_hide(); break; }
       const wchar_t *text = tip_lookup((HWND)wParam);
       if (!text) break;
       if (g_tip_owner == (HWND)wParam && g_tip_hwnd &&
