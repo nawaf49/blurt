@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.15"
+#define APP_VERSION    L"v1.11.16"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1929,6 +1929,11 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_COPY, inst, NULL);
   A.btn_clear = CreateWindowExW(0, L"BUTTON", L"Clear", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_CLEAR, inst, NULL);
+  SetWindowSubclass(A.btn_import, hover_btn_proc, ID_IMPORT, 0);
+  SetWindowSubclass(A.btn_export, hover_btn_proc, ID_EXPORT, 0);
+  SetWindowSubclass(A.btn_paste, hover_btn_proc, ID_PASTE, 0);
+  SetWindowSubclass(A.btn_copy, hover_btn_proc, ID_COPY, 0);
+  SetWindowSubclass(A.btn_clear, hover_btn_proc, ID_CLEAR, 0);
 
   A.btn_pool = CreateWindowExW(0, L"BUTTON", L"Message Pool", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_POOL, inst, NULL);
@@ -2143,9 +2148,11 @@ static void layout(void) {
   int hint_gap = A.compact ? S(14) : S(16);
   int field_gap = A.compact ? S(20) : S(22);
   int row_gap = A.compact ? S(18) : S(20);
-  int group_h = group_label + label_h + field_gap +
+  /* RUN/HOTKEYS section headers removed for a cleaner panel. */
+  int run_top = 0;
+  int group_h = run_top + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
-      field_h + hint_gap + hint_h + S(2);
+      field_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -2218,7 +2225,7 @@ static void layout(void) {
   }
 
   int chk_w = A.compact ? S(64) : S(78);
-  int fy = A.rc_msg.top + group_label + label_h + field_gap;
+  int fy = A.rc_msg.top + run_top + label_h + field_gap;
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
   set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
       A.rc_loops.right + second_offset + field_w, fy + field_h);
@@ -2306,18 +2313,16 @@ static void layout(void) {
   center_numeric_edit(A.edit_stop_mins);
   center_numeric_edit(A.edit_stop_msgs);
 
-  /* Center the whole HOTKEYS block (group label, key labels, buttons and the
-     hint) inside the right panel instead of leaving it pinned to the top. */
-  int hot_block_h = S(2) + group_label + label_h + field_gap + field_h +
-      hint_gap + hint_h;
+  /* Center the HOTKEYS block (key labels, buttons, hint) inside the right panel. */
+  int hot_block_h = label_h + field_gap + field_h + hint_gap + hint_h;
   int hot_block_top = A.rc_hot.top +
       (A.rc_hot.bottom - A.rc_hot.top - hot_block_h) / 2;
   if (hot_block_top < A.rc_hot.top) hot_block_top = A.rc_hot.top;
-  set_rect(&A.rc_hot_group, A.rc_hot.left, hot_block_top + S(2),
-      A.rc_hot.right, hot_block_top + S(2) + group_label);
-  set_rect(&A.rc_hot_labels, A.rc_hot.left, hot_block_top + group_label,
-      A.rc_hot.right, hot_block_top + group_label + label_h);
-  int hy = hot_block_top + group_label + label_h + field_gap;
+  set_rect(&A.rc_hot_group, A.rc_hot.left, hot_block_top,
+      A.rc_hot.right, hot_block_top); /* removed header */
+  set_rect(&A.rc_hot_labels, A.rc_hot.left, hot_block_top,
+      A.rc_hot.right, hot_block_top + label_h);
+  int hy = hot_block_top + label_h + field_gap;
   int hot_btn_w = (A.rc_hot.right - A.rc_hot.left - hot_gap * 3) / 4;
   set_rect(&A.rc_hot_start, A.rc_hot.left, hy,
       A.rc_hot.left + hot_btn_w, hy + field_h);
@@ -2590,18 +2595,18 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 static void draw_startup_switch(HDC dc, RECT r, BOOL on, BOOL hover) {
   int h = r.bottom - r.top;
   COLORREF track = on
-      ? (hover ? mix_color(CLR_ACCENT, CLR_TEXT, 18) : CLR_ACCENT)
-      : (hover ? mix_color(CLR_PANEL2, CLR_TEXT, 12)
-               : mix_color(CLR_PANEL2, CLR_BG, 45));
+      ? (hover ? mix_color(CLR_ACCENT, CLR_TEXT, 14) : CLR_ACCENT)
+      : (hover ? mix_color(CLR_PANEL2, CLR_TEXT, 10)
+               : mix_color(CLR_PANEL2, CLR_BG, 40));
   /* Anti-aliased track + knob (supersampled) for crisp edges at any DPI. */
   round_panel(dc, r, h / 2, track, track);
-  int d = h - S(6);
-  if (d < S(8)) d = S(8);
-  int x = on ? r.right - S(3) - d : r.left + S(3);
+  int inset = S(3);
+  int d = h - inset * 2;
+  if (d < S(8)) d = h - S(4);
+  int x = on ? (r.right - inset - d) : (r.left + inset);
   int y = r.top + (h - d) / 2;
   RECT knob = { x, y, x + d, y + d };
-  /* soft edge keeps the thumb crisp against the track */
-  fill_circle(dc, knob, on ? RGB(245, 248, 252) : RGB(214, 220, 230));
+  fill_circle(dc, knob, on ? RGB(248, 250, 252) : RGB(220, 225, 233));
 }
 
 static void paint(HDC dc, RECT client) {
@@ -2700,7 +2705,7 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, state_label, state_text, A.f_chip, pill_ink,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  int sw_h = S(18), sw_w = S(36);
+  int sw_h = S(20), sw_w = S(38);
   RECT sw = { A.rc_boot.right - sw_w,
       A.rc_header.top + ((A.rc_header.bottom - A.rc_header.top) - sw_h) / 2,
       A.rc_boot.right, 0 };
@@ -2738,9 +2743,6 @@ static void paint(HDC dc, RECT client) {
   }
 
   int label_y = A.rc_msg.top + gl + vo;
-  RECT group = { A.rc_msg.left, A.rc_msg.top + S(2), A.rc_msg.right,
-                 A.rc_msg.top + S(2) + gl };
-  draw_str(dc, L"RUN", group, A.f_chip, CLR_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT after = { A.rc_autostop.right + S(8), A.rc_stop_mins.top,
                  A.rc_stop_mins.left - S(3), A.rc_stop_mins.bottom };
   draw_str(dc, L"after", after, A.f_sub,
@@ -2750,8 +2752,6 @@ static void paint(HDC dc, RECT client) {
                  A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
   draw_str(dc, L"msgs", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  draw_str(dc, L"HOTKEYS", A.rc_hot_group, A.f_chip, CLR_MUTED,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   RECT lr = { A.rc_msg.left, label_y, A.rc_loops.right, label_y + label_draw_h };
@@ -2783,8 +2783,7 @@ static void paint(HDC dc, RECT client) {
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 
-  draw_str(dc, L"0 delay = fastest possible.", A.rc_msg_hint, A.f_sub, CLR_FAINT,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+  /* "0 delay = fastest possible." removed for a cleaner RUN panel. */
   BOOL hot_all = A.hot_start_ok && A.hot_stop_ok && A.hot_pause_ok && A.hot_resume_ok;
   const wchar_t *hot_hint = A.capture
       ? (A.compact ? L"Esc cancels" : L"Press a key. Esc cancels.")
@@ -3097,8 +3096,9 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   wchar_t label[96];
   GetWindowTextW(d->hwndItem, label, 96);
   BOOL capturing = (A.capture == d->CtlID);
-  HBRUSH bg = capturing ? A.b_accent : (pressed ? A.b_panel : A.b_panel2);
-  COLORREF border = capturing ? CLR_ACCENT : CLR_BORDER;
+  BOOL hot = A.hover_ctl == (int)d->CtlID;
+  HBRUSH bg = capturing ? A.b_accent : (pressed ? A.b_accent_soft : (hot ? A.b_panel2 : A.b_panel2));
+  COLORREF border = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : CLR_BORDER);
   COLORREF fg = capturing ? CLR_DARK : CLR_TEXT;
   fill_rect(dc, d->rcItem, bg);
   flat_frame(dc, d->rcItem, border);
@@ -5427,8 +5427,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Visual consistency: smoother anti-aliased startup toggle, neutral panel borders, "
-         L"and ACTIVITY bar matched to the same corner radius as other panels.";
+  return L"UI cleanup: uniform blue hover on action buttons, removed RUN/HOTKEYS headers and delay hint, "
+         L"and a smoother natural Start with Windows toggle with consistent panel styling.";
 }
 
 static void about_layout(HWND hwnd) {
