@@ -16,9 +16,9 @@
 
 ## Features
 
-- **Unlimited Message Pools:** Keep separate text pools for different tasks, auto-numbered (`1`, `2`, `3`, ...) with renaming disabled.
+- **Unlimited Message Pools:** Keep separate text pools for different tasks, auto-numbered (`1`, `2`, `3`, …) with renaming disabled.
 - **Flexible Delivery:** Send lines in Sequential, Random, or Shuffle order using simulated keystrokes or clipboard paste, with Enter or Shift+Enter line endings.
-- **Timing & Auto-Stop:** Control loops and delays (Seconds to Years), add Random delay variance (instead of Jitter), and stop automatically after a time limit or message count.
+- **Timing & Auto-Stop:** Control loops and delays (Seconds to Years), add Random delay variance, and stop automatically after a time limit or message count.
 - **Click Steps:** Run an ordered list of coordinate clicks before or during a run, with per-step delay and enable/disable controls.
 - **Focus Lock & Tray:** Pause when focus leaves the target window, and keep Blurt running in the system tray with global hotkeys active.
 - **Built-in Updates:** Checks for updates on startup and in the background, with manual "Check now" available in the About card.
