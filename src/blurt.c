@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.18"
+#define APP_VERSION    L"v1.11.19"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2126,28 +2126,28 @@ static void layout(void) {
   int msgs_w = text_w(mdc, A.f_sub, L"messages");
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
-  int stop_val_w = A.compact ? S(46) : S(48);
-  int row3_sep = A.compact ? S(18) : S(24);
-  int row4_sep = A.compact ? S(20) : S(30); /* more breathing room before Tray */
-  int row4_gap = S(16);
+  int stop_val_w = A.compact ? S(38) : S(42);
+  int row3_sep = A.compact ? S(10) : S(14);
+  int row4_sep = A.compact ? S(8) : S(10); /* compact; keeps side-by-side layout */
+  int row4_gap = A.compact ? S(4) : S(6);
   int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
   int row3_w = focus_w + row3_sep + click_w;
-  int autostop_w = auto_w + S(10) + after_w + row4_gap + stop_val_w +
-      row4_gap + unit_w + S(10) + stop_val_w + row4_gap + msgs_w;
+  int autostop_w = auto_w + S(6) + after_w + row4_gap + stop_val_w +
+      row4_gap + unit_w + S(4) + stop_val_w + S(4) + msgs_w;
   int row4_w = autostop_w + row4_sep + tray_w;
-  int run_w = A.compact ? S(262) : S(320);
+  int run_w = A.compact ? S(250) : S(300);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
   if (run_w < run_needed) run_w = run_needed;
   if (run_w < row2_w) run_w = row2_w;
   if (run_w < row3_w) run_w = row3_w;
   if (run_w < row4_w) run_w = row4_w;
-  int hot_gap = A.compact ? S(12) : S(14);
-  int hot_btn_min = A.compact ? S(44) : S(52);
+  int hot_gap = A.compact ? S(8) : S(10);
+  int hot_btn_min = A.compact ? S(38) : S(44);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
-  int hint_h = A.compact ? S(17) : S(18);
-  int hint_gap = A.compact ? S(14) : S(16);
-  int field_gap = A.compact ? S(20) : S(22);
-  int row_gap = A.compact ? S(18) : S(20);
+  int hint_h = A.compact ? S(16) : S(18);
+  int hint_gap = A.compact ? S(8) : S(10);
+  int field_gap = A.compact ? S(10) : S(12);
+  int row_gap = A.compact ? S(8) : S(10);
   /* RUN/HOTKEYS section headers removed for a cleaner panel. */
   int run_top = 0;
   int group_h = run_top + label_h + field_gap +
@@ -2292,11 +2292,11 @@ static void layout(void) {
 
   set_rect(&A.rc_autostop, A.rc_msg.left, ry3,
       A.rc_msg.left + auto_w, ry3 + field_h);
-  int mins_x = A.rc_autostop.right + S(10) + after_w + row4_gap;
+  int mins_x = A.rc_autostop.right + S(6) + after_w + row4_gap;
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
   set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
-  int msgs_x = A.rc_stop_unit.right + row4_gap;
+  int msgs_x = A.rc_stop_unit.right + S(4);
   set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
@@ -5394,8 +5394,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI cleanup: Random label, full Start with Windows text, no abbreviations, "
-         L"and auto-numbered message pools with renaming removed.";
+  return L"Layout fix: restored compact side-by-side RUN/HOTKEYS layout with balanced spacing, "
+         L"while keeping Random/messages/auto-numbered configs and full Start with Windows label.";
 }
 
 static void about_layout(HWND hwnd) {
