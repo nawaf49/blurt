@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.10"
+#define APP_VERSION    L"v1.11.11"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1613,7 +1613,7 @@ static void apply_fonts(void) {
                        A.edit_stop_msgs };
   for (int i = 0; i < 4; i++) {
     SendMessageW(numerics[i], EM_SETMARGINS,
-        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(12), S(12)));
+        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
     SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
     center_numeric_edit(numerics[i]);
   }
@@ -2052,7 +2052,8 @@ static void layout(void) {
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
 
-  int toolbar_y = A.rc_header.bottom + outer;
+  int header_gap = A.compact ? S(10) : S(12);
+  int toolbar_y = A.rc_header.bottom + header_gap;
   set_rect(&A.rc_toolbar, m, toolbar_y, W - m, toolbar_y + toolbar_h);
 
   HDC dc = GetDC(A.hwnd);
@@ -2082,8 +2083,9 @@ static void layout(void) {
 
   int gutter_w = A.compact ? S(34) : S(42);
   int text_y = A.rc_toolbar.bottom + outer;
+  int bottom_gap = A.compact ? S(8) : S(10);
   int status_y = H - m - status_h;
-  int prog_y = status_y - outer - prog_h;
+  int prog_y = status_y - bottom_gap - prog_h;
 
   int find_h = A.compact ? S(26) : S(30);
   if (A.find_open) {
@@ -2136,16 +2138,16 @@ static void layout(void) {
   int hot_btn_min = A.compact ? S(44) : S(52);
   int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
   int hint_h = A.compact ? S(17) : S(18);
-  int hint_gap = A.compact ? S(8) : S(10);
-  int field_gap = A.compact ? S(14) : S(16);
-  int row_gap = A.compact ? S(12) : S(14);
+  int hint_gap = A.compact ? S(12) : S(14);
+  int field_gap = A.compact ? S(18) : S(20);
+  int row_gap = A.compact ? S(16) : S(18);
   int group_h = group_label + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
       field_h + hint_gap + hint_h + S(2);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
-  int card_y = prog_y - outer - card_h;
+  int card_y = prog_y - bottom_gap - card_h;
   int text_h = card_y - outer - text_y;
   if (text_h < S(40)) text_h = S(40);
 
@@ -5432,9 +5434,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Numeric polish: Auto-stop inputs now match Loops/Delay brightness and styling, "
-         L"all 4 numeric boxes use 12px padding with cleaner vertical centering, "
-         L"and RUN/HOTKEYS spacing is roomier and more even.";
+  return L"Final polish: all 4 numeric inputs now use 10px side padding with natural centering, "
+         L"and RUN/HOTKEYS rows get a bit more vertical breathing room.";
 }
 
 static void about_layout(HWND hwnd) {
