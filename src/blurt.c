@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.12"
+#define APP_VERSION    L"v1.11.14"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1613,7 +1613,7 @@ static void apply_fonts(void) {
                        A.edit_stop_msgs };
   for (int i = 0; i < 4; i++) {
     SendMessageW(numerics[i], EM_SETMARGINS,
-        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(12), S(12)));
+        EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(S(10), S(10)));
     SendMessageW(numerics[i], EM_SETLIMITTEXT, 15, 0);
     center_numeric_edit(numerics[i]);
   }
@@ -2052,7 +2052,8 @@ static void layout(void) {
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
 
-  int header_gap = A.compact ? S(10) : S(12);
+  /* Tight top gap: header -> Message Pool bar matches toolbar -> editor. */
+  int header_gap = A.compact ? S(4) : S(6);
   int toolbar_y = A.rc_header.bottom + header_gap;
   set_rect(&A.rc_toolbar, m, toolbar_y, W - m, toolbar_y + toolbar_h);
 
@@ -2083,9 +2084,10 @@ static void layout(void) {
 
   int gutter_w = A.compact ? S(34) : S(42);
   int text_y = A.rc_toolbar.bottom + outer;
-  int bottom_gap = A.compact ? S(8) : S(10);
+  /* Tight bottom gap: RUN panel -> ACTIVITY matches editor -> RUN panel. */
   int status_y = H - m - status_h;
-  int prog_y = status_y - bottom_gap - prog_h;
+  int prog_y = status_y; /* progress strip is flush/hidden */
+  int bottom_gap = A.compact ? S(4) : S(6);
 
   int find_h = A.compact ? S(26) : S(30);
   if (A.find_open) {
@@ -5434,8 +5436,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Final polish: all 4 numeric inputs use a bit more side padding with natural centering, "
-         L"and RUN/HOTKEYS rows get subtle extra breathing room.";
+  return L"Layout polish: aggressively tightened the header and activity dead gaps "
+         L"so the toolbar and status bar sit close to the editor/panels.";
 }
 
 static void about_layout(HWND hwnd) {
