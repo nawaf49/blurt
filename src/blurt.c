@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.21"
+#define APP_VERSION    L"v1.11.22"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2055,13 +2055,13 @@ static void layout(void) {
   int gap = A.compact ? S(10) : S(14);
   int outer = A.compact ? S(6) : S(8);
   int header_h = A.compact ? S(36) : S(48);
-  int toolbar_h = A.compact ? S(26) : S(30);
-  int status_h = A.compact ? S(24) : S(30);
+  int toolbar_h = A.compact ? S(34) : S(42);
+  int status_h = A.compact ? S(28) : S(34);
   int prog_h = S(4);
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
 
-  /* No gap: header row sits flush with the Message Pool bar below. */
+  /* No gap: header row sits flush with the Message Pool card below. */
   int header_gap = 0;
   int toolbar_y = A.rc_header.bottom + header_gap;
   set_rect(&A.rc_toolbar, m, toolbar_y, W - m, toolbar_y + toolbar_h);
@@ -2071,27 +2071,31 @@ static void layout(void) {
   const wchar_t *small_labels[5] = { L"Import", L"Export", L"Paste", L"Copy", L"Clear" };
   int small_w[5], total_w = 0;
   for (int i = 0; i < 5; i++) {
-    small_w[i] = text_w(dc, A.f_body, small_labels[i]) + (A.compact ? S(14) : S(22));
-    if (small_w[i] < (A.compact ? S(44) : S(52))) small_w[i] = A.compact ? S(44) : S(52);
+    small_w[i] = text_w(dc, A.f_body, small_labels[i]) + (A.compact ? S(16) : S(24));
+    if (small_w[i] < (A.compact ? S(48) : S(58))) small_w[i] = A.compact ? S(48) : S(58);
     total_w += small_w[i];
   }
   ReleaseDC(A.hwnd, dc);
-  total_w += 4 * gap;
+  int btn_gap = S(8);
+  total_w += 4 * btn_gap;
 
-  int small_start = A.rc_toolbar.right - total_w;
-  if (small_start < A.rc_toolbar.left) small_start = A.rc_toolbar.left;
+  int inner_pad = S(10);
+  int inner_top = A.rc_toolbar.top + S(6);
+  int inner_h = A.rc_toolbar.bottom - A.rc_toolbar.top - S(12);
+  int small_start = A.rc_toolbar.right - inner_pad - total_w;
+  if (small_start < A.rc_toolbar.left + inner_pad) small_start = A.rc_toolbar.left + inner_pad;
   int bx = small_start;
   for (int i = 0; i < 5; i++) {
-    MoveWindow(small_btns[i], bx, toolbar_y, small_w[i], toolbar_h, TRUE);
-    bx += small_w[i] + gap;
+    MoveWindow(small_btns[i], bx, inner_top, small_w[i], inner_h, TRUE);
+    bx += small_w[i] + btn_gap;
   }
-  set_rect(&A.rc_pool, A.rc_toolbar.left, A.rc_toolbar.top,
-      small_start - gap, A.rc_toolbar.bottom);
+  set_rect(&A.rc_pool, A.rc_toolbar.left + inner_pad, inner_top,
+      small_start - S(10), inner_top + inner_h);
   if (A.rc_pool.right < A.rc_pool.left) A.rc_pool.right = A.rc_pool.left;
   MoveWindow(A.btn_pool, A.rc_pool.left, A.rc_pool.top,
       A.rc_pool.right - A.rc_pool.left, A.rc_pool.bottom - A.rc_pool.top, TRUE);
 
-  int gutter_w = A.compact ? S(34) : S(42);
+  int gutter_w = A.compact ? S(38) : S(46);
   int text_y = A.rc_toolbar.bottom + outer;
   /* Tight bottom gap: RUN panel -> ACTIVITY matches editor -> RUN panel. */
   int status_y = H - m - status_h;
@@ -2228,11 +2232,13 @@ static void layout(void) {
     }
   }
 
-  int chk_w = A.compact ? S(64) : S(78);
+  int chk_w = text_w(mdc, A.f_body, L"Infinite") + S(34);
+  if (chk_w < (A.compact ? S(74) : S(86))) chk_w = A.compact ? S(74) : S(86);
   int fy = A.rc_msg.top + run_top + label_h + field_gap;
   set_rect(&A.rc_loops, A.rc_msg.left, fy, A.rc_msg.left + field_w, fy + field_h);
-  set_rect(&A.rc_seconds, A.rc_loops.right + second_offset, fy,
-      A.rc_loops.right + second_offset + field_w, fy + field_h);
+  set_rect(&A.rc_inf, A.rc_loops.right + S(14), fy, A.rc_loops.right + S(14) + chk_w, fy + field_h);
+  int delay_x = A.rc_inf.right + S(24);
+  set_rect(&A.rc_seconds, delay_x, fy, delay_x + field_w, fy + field_h);
   set_rect(&A.rc_unit, A.rc_seconds.right + unit_gap, fy,
       A.rc_seconds.right + unit_gap + unit_w, fy + field_h);
   /* Vertically center the single-line edit inside its field for natural alignment. */
@@ -2245,7 +2251,6 @@ static void layout(void) {
       A.rc_seconds.right - A.rc_seconds.left - 2, num_h, TRUE);
   MoveWindow(A.unit, A.rc_unit.left, A.rc_unit.top,
       A.rc_unit.right - A.rc_unit.left, A.rc_unit.bottom - A.rc_unit.top, TRUE);
-  set_rect(&A.rc_inf, A.rc_loops.right + gap, fy, A.rc_loops.right + gap + chk_w, fy + field_h);
   MoveWindow(A.chk_inf, A.rc_inf.left, A.rc_inf.top,
       chk_w, field_h, TRUE);
 
@@ -2317,43 +2322,34 @@ static void layout(void) {
   center_numeric_edit(A.edit_stop_mins);
   center_numeric_edit(A.edit_stop_msgs);
 
-  /* Center the HOTKEYS block (key labels, buttons, hint) inside the right panel. */
-  int hot_block_h = label_h + field_gap + field_h + hint_gap + hint_h;
+  /* HOTKEYS: stacked vertical rows (label left, keycap button right). */
+  int hot_row_h = A.compact ? S(28) : S(32);
+  int hot_row_gap = A.compact ? S(6) : S(8);
+  int hot_block_h = hot_row_h * 4 + hot_row_gap * 3;
   int hot_block_top = A.rc_hot.top +
       (A.rc_hot.bottom - A.rc_hot.top - hot_block_h) / 2;
   if (hot_block_top < A.rc_hot.top) hot_block_top = A.rc_hot.top;
-  set_rect(&A.rc_hot_group, A.rc_hot.left, hot_block_top,
-      A.rc_hot.right, hot_block_top); /* removed header */
-  set_rect(&A.rc_hot_labels, A.rc_hot.left, hot_block_top,
-      A.rc_hot.right, hot_block_top + label_h);
-  int hy = hot_block_top + label_h + field_gap;
-  int hot_btn_w = (A.rc_hot.right - A.rc_hot.left - hot_gap * 3) / 4;
-  set_rect(&A.rc_hot_start, A.rc_hot.left, hy,
-      A.rc_hot.left + hot_btn_w, hy + field_h);
-  set_rect(&A.rc_hot_stop, A.rc_hot_start.right + hot_gap, hy,
-      A.rc_hot_start.right + hot_gap + hot_btn_w, hy + field_h);
-  set_rect(&A.rc_hot_pause, A.rc_hot_stop.right + hot_gap, hy,
-      A.rc_hot_stop.right + hot_gap + hot_btn_w, hy + field_h);
-  set_rect(&A.rc_hot_resume, A.rc_hot_pause.right + hot_gap, hy,
-      A.rc_hot.right, hy + field_h);
-  MoveWindow(A.btn_hot_start, A.rc_hot_start.left, A.rc_hot_start.top,
-      A.rc_hot_start.right - A.rc_hot_start.left,
-      A.rc_hot_start.bottom - A.rc_hot_start.top, TRUE);
-  MoveWindow(A.btn_hot_stop, A.rc_hot_stop.left, A.rc_hot_stop.top,
-      A.rc_hot_stop.right - A.rc_hot_stop.left,
-      A.rc_hot_stop.bottom - A.rc_hot_stop.top, TRUE);
-  MoveWindow(A.btn_hot_pause, A.rc_hot_pause.left, A.rc_hot_pause.top,
-      A.rc_hot_pause.right - A.rc_hot_pause.left,
-      A.rc_hot_pause.bottom - A.rc_hot_pause.top, TRUE);
-  MoveWindow(A.btn_hot_resume, A.rc_hot_resume.left, A.rc_hot_resume.top,
-      A.rc_hot_resume.right - A.rc_hot_resume.left,
-      A.rc_hot_resume.bottom - A.rc_hot_resume.top, TRUE);
+  set_rect(&A.rc_hot_group, A.rc_hot.left, hot_block_top, A.rc_hot.right, hot_block_top);
+  SetRectEmpty(&A.rc_hot_labels);
+  SetRectEmpty(&A.rc_hot_hint);
+  int hot_label_w = A.compact ? S(54) : S(64);
+  int keycap_left = A.rc_hot.left + hot_label_w + S(12);
+  int keycap_right = A.rc_hot.right;
+  int hy = hot_block_top;
+  RECT *hot_rects_arr[4] = { &A.rc_hot_start, &A.rc_hot_stop, &A.rc_hot_pause, &A.rc_hot_resume };
+  HWND hot_hwnds[4] = { A.btn_hot_start, A.btn_hot_stop, A.btn_hot_pause, A.btn_hot_resume };
+  for (int i = 0; i < 4; i++) {
+    set_rect(hot_rects_arr[i], keycap_left, hy, keycap_right, hy + hot_row_h);
+    MoveWindow(hot_hwnds[i], hot_rects_arr[i]->left, hot_rects_arr[i]->top,
+        hot_rects_arr[i]->right - hot_rects_arr[i]->left,
+        hot_rects_arr[i]->bottom - hot_rects_arr[i]->top, TRUE);
+    hy += hot_row_h + hot_row_gap;
+  }
+  /* store label area in rc_hot_labels for paint */
+  set_rect(&A.rc_hot_labels, A.rc_hot.left, hot_block_top, keycap_left - S(8), hot_block_top + hot_block_h);
 
   set_rect(&A.rc_msg_hint, A.rc_msg.left, ry3 + field_h + hint_gap,
       A.rc_msg.right, ry3 + field_h + hint_gap + hint_h);
-  int hot_hint_y = A.rc_hot_start.bottom + hint_gap;
-  set_rect(&A.rc_hot_hint, A.rc_hot.left, hot_hint_y,
-      A.rc_hot.right, hot_hint_y + hint_h);
 
   /* The status banner carries its own top edge; keep the thin progress strip
      hidden/flush so we don't draw a second divider line above ACTIVITY. */
@@ -2589,6 +2585,56 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
       return 0;
     }
   }
+  if (msg == WM_PAINT) {
+    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    if (A.running && A.active_line > 0) {
+      int line = A.active_line - 1;
+      int idx = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)line, 0);
+      if (idx >= 0) {
+        LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)idx, 0);
+        if (pos != -1) {
+          RECT fmt;
+          SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fmt);
+          int y = (short)HIWORD(pos);
+          RECT rc; GetClientRect(hwnd, &rc);
+          int lh = S(20);
+          /* Soft blue-tinted full-width highlight bar on the active line. */
+          HDC dc = GetDC(hwnd);
+          RECT hl = { rc.left, y - S(1), rc.right, y + lh };
+          HBRUSH b = CreateSolidBrush(mix_color(CLR_EDIT, CLR_ACCENT, 14));
+          FillRect(dc, &hl, b);
+          DeleteObject(b);
+          /* Redraw text for the active line only so it stays readable. */
+          int len = (int)SendMessageW(hwnd, EM_LINELENGTH, (WPARAM)idx, 0);
+          if (len > 0) {
+            int cap = len < 1024 ? len : 1024;
+            wchar_t *buf = (wchar_t *)malloc(((size_t)cap + 1) * sizeof(wchar_t));
+            if (buf) {
+              buf[0] = (wchar_t)(cap + 1);
+              int got = (int)SendMessageW(hwnd, EM_GETLINE, (WPARAM)line, (LPARAM)buf);
+              if (got > cap) got = cap;
+              while (got > 0 && (buf[got - 1] == L'\r' || buf[got - 1] == L'\n')) got--;
+              HFONT f = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
+              HGDIOBJ of = SelectObject(dc, f);
+              SetBkMode(dc, TRANSPARENT);
+              SetTextColor(dc, CLR_TEXT);
+              RECT tr = { fmt.left, y, rc.right - S(4), y + lh + S(2) };
+              DrawTextW(dc, buf, got, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+              SelectObject(dc, of);
+              free(buf);
+            }
+          }
+          /* left accent strip */
+          RECT acc = { rc.left, y - S(1), rc.left + S(3), y + lh };
+          HBRUSH ab = CreateSolidBrush(CLR_ACCENT);
+          FillRect(dc, &acc, ab);
+          DeleteObject(ab);
+          ReleaseDC(hwnd, dc);
+        }
+      }
+    }
+    return r;
+  }
   if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, editor_proc, id);
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
@@ -2721,23 +2767,24 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   draw_startup_switch(dc, sw, A.autostart, g_startup_hover);
 
+  /* Rounded toolbar card (Message Pool + actions). */
+  round_panel(dc, A.rc_toolbar, S(8), CLR_PANEL, CLR_BORDER);
+
   if (A.find_open) {
-    fill_rect(dc, A.rc_find, A.b_panel2);
-    flat_frame(dc, A.rc_find, CLR_BORDER);
+    round_panel(dc, A.rc_find, S(8), CLR_PANEL2, CLR_BORDER);
     RECT flabel = { A.rc_find.left + S(10), A.rc_find.top,
                     A.rc_find.left + S(42), A.rc_find.bottom };
     draw_str(dc, L"Find", flabel, A.f_chip, CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  fill_rect(dc, A.rc_editor, A.b_edit);
   COLORREF editor_edge = A.paused ? CLR_WARN : CLR_BORDER;
-  flat_frame(dc, A.rc_editor, editor_edge);
-  vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
-        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_FAINT);
+  round_panel(dc, A.rc_editor, S(8), CLR_EDIT, editor_edge);
+  /* subtle gutter separator */
+  vline(dc, A.rc_gutter.right, A.rc_editor.top + S(8),
+        A.rc_editor.bottom - A.rc_editor.top - S(16), mix_color(CLR_BORDER, CLR_BG, 55));
 
-  fill_rect(dc, A.rc_card, A.b_panel);
-  flat_frame(dc, A.rc_card, CLR_BORDER);
+  round_panel(dc, A.rc_card, S(8), CLR_PANEL, CLR_BORDER);
   if (A.rc_hot.left > A.rc_msg.right) {
     vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + sep,
           A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_BORDER);
@@ -2755,7 +2802,7 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT msgsl = { A.rc_stop_msgs.right + S(8), A.rc_stop_msgs.top,
                  A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
-  draw_str(dc, L"messages", msgsl, A.f_sub,
+  draw_str(dc, L"Messages", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -2775,17 +2822,16 @@ static void paint(HDC dc, RECT client) {
   fill_rect(dc, A.rc_stop_msgs, A.b_edit);
   flat_frame(dc, A.rc_stop_msgs, CLR_BORDER);
 
-  int hot_label_y = A.rc_hot_labels.top;
   const wchar_t *hot_names[4] = { L"Start", L"Stop", L"Pause", L"Resume" };
   int hot_ids[4] = { ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME };
   RECT *hot_rects[4] = { &A.rc_hot_start, &A.rc_hot_stop,
                          &A.rc_hot_pause, &A.rc_hot_resume };
   for (int i = 0; i < 4; i++) {
-    RECT label = { hot_rects[i]->left, hot_label_y,
-                   hot_rects[i]->right, hot_label_y + label_draw_h };
-    draw_str(dc, hot_names[i], label, A.f_sub,
+    RECT label = { A.rc_hot.left, hot_rects[i]->top,
+                   hot_rects[i]->left - S(12), hot_rects[i]->bottom };
+    draw_str(dc, hot_names[i], label, A.f_body,
         A.capture == hot_ids[i] ? CLR_ACCENT : CLR_MUTED,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   }
 
   /* "0 delay = fastest possible." removed for a cleaner RUN panel. */
@@ -2797,31 +2843,23 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  /* Activity banner: same neutral panel treatment as other containers. */
+  /* Bottom status bar: rounded card with a subtle blue accent strip. */
   COLORREF tone = tone_color(A.status_tone);
   BOOL muted = A.status_tone == TONE_MUTED;
-  COLORREF banner_fill = muted ? CLR_PANEL : mix_color(CLR_PANEL, tone, 8);
-  HBRUSH bfill = CreateSolidBrush(banner_fill);
-  fill_rect(dc, A.rc_status, bfill);
-  DeleteObject(bfill);
-  flat_frame(dc, A.rc_status, CLR_BORDER);
+  COLORREF banner_fill = muted ? CLR_PANEL : mix_color(CLR_PANEL, tone, 6);
+  round_panel(dc, A.rc_status, S(8), banner_fill, CLR_BORDER);
+  {
+    RECT accent = { A.rc_status.left + S(8), A.rc_status.top + S(7),
+                    A.rc_status.left + S(11), A.rc_status.bottom - S(7) };
+    COLORREF astrip = muted ? CLR_ACCENT : tone;
+    HBRUSH ab = CreateSolidBrush(astrip);
+    fill_rect(dc, accent, ab);
+    DeleteObject(ab);
+  }
 
-  int pad_x = A.compact ? S(10) : S(12);
-  int cy = (A.rc_status.top + A.rc_status.bottom) / 2;
-  int x = A.rc_status.left + pad_x;
-  int label_w = text_w(dc, A.f_chip, L"ACTIVITY");
-  RECT label = { x, A.rc_status.top, x + label_w, A.rc_status.bottom };
-  draw_str(dc, L"ACTIVITY", label, A.f_chip, CLR_MUTED,
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-  int div_x = label.right + S(10);
-  int div_h = A.compact ? S(12) : S(16);
-  vline(dc, div_x, cy - div_h / 2, div_h,
-      mix_color(CLR_BORDER, CLR_TEXT, 18));
-
-  RECT event_text = { div_x + S(10), A.rc_status.top,
-                      A.rc_status.right - pad_x, A.rc_status.bottom };
-  draw_str(dc, A.status[0] ? A.status : L"Ready.", event_text, A.f_body,
+  RECT event_text = { A.rc_status.left + S(20), A.rc_status.top,
+                      A.rc_status.right - S(12), A.rc_status.bottom };
+  draw_str(dc, A.status[0] ? A.status : L"Ready \x00B7 Press F8 to start typing into the focused window.", event_text, A.f_body,
       status_color(A.status_tone),
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
@@ -2863,9 +2901,11 @@ static void draw_line_numbers(HDC dc, RECT item) {
     StringCchPrintfW(num, 32, L"%d.", first + i + 1);
     BOOL active = A.running && A.active_line == first + i + 1;
     if (active) {
-      RECT bg = { item.left, y, item.right, y + S(18) };
-      fill_rect(dc, bg, A.b_accent_soft);
-      RECT bar = { item.right - S(3), y, item.right, y + S(18) };
+      RECT bg = { item.left + S(2), y - S(1), item.right, y + S(19) };
+      HBRUSH hb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_ACCENT, 18));
+      fill_rect(dc, bg, hb);
+      DeleteObject(hb);
+      RECT bar = { item.right - S(3), y - S(1), item.right, y + S(19) };
       fill_rect(dc, bar, A.b_accent);
     }
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
@@ -2908,7 +2948,9 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_GUTTER) {
-    fill_rect(dc, d->rcItem, A.b_panel2);
+    HBRUSH gb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_BG, 45));
+    fill_rect(dc, d->rcItem, gb);
+    DeleteObject(gb);
     draw_line_numbers(dc, d->rcItem);
     return;
   }
@@ -2988,10 +3030,9 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         ((d->CtlID == ID_ORDER && choice_kind == 1) ||
          (d->CtlID == ID_TYPING && choice_kind == 2));
     BOOL hot = A.hover_ctl == (int)d->CtlID;
-    HBRUSH bg = pressed ? A.b_accent_soft : ((hot || open) ? A.b_panel2 : A.b_panel);
+    COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2);
     COLORREF edge = (open || hot) ? CLR_ACCENT : CLR_BORDER;
-    fill_rect(dc, d->rcItem, bg);
-    flat_frame(dc, d->rcItem, edge);
+    round_panel(dc, d->rcItem, S(6), fill, edge);
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
@@ -3018,9 +3059,8 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     int ui = stop ? A.autostop_unit : A.unit_index;
     if (ui < 0) ui = 0;
     if (ui > 5) ui = 5;
-    HBRUSH bg = dim ? A.b_panel : (pressed ? A.b_accent_soft : ((hot || open) ? A.b_panel2 : A.b_panel));
-    fill_rect(dc, d->rcItem, bg);
-    flat_frame(dc, d->rcItem, dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
+    COLORREF fill = dim ? CLR_PANEL : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
+    round_panel(dc, d->rcItem, S(6), fill, dim ? mix_color(CLR_BORDER, CLR_BG, 40) : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
                 d->rcItem.right - S(22), d->rcItem.bottom };
     draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, dim ? CLR_FAINT : CLR_TEXT,
@@ -3039,8 +3079,9 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_POOL) {
     BOOL hot = A.hover_ctl == ID_POOL;
-    fill_rect(dc, d->rcItem, pressed ? A.b_accent_soft : ((hot || pool_popup) ? A.b_panel2 : A.b_panel));
-    flat_frame(dc, d->rcItem, (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER);
+    /* Draw as a clean inset control inside the toolbar card. */
+    COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16) : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
+    round_panel(dc, d->rcItem, S(6), fill, (pool_popup || hot) ? CLR_ACCENT : mix_color(CLR_BORDER, CLR_BG, 20));
     wchar_t label[96];
     GetWindowTextW(d->hwndItem, label, 96);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
@@ -3079,21 +3120,15 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     BOOL active = d->CtlID == ID_HOT_START ? A.hot_start_ok
         : d->CtlID == ID_HOT_STOP ? A.hot_stop_ok
         : d->CtlID == ID_HOT_PAUSE ? A.hot_pause_ok : A.hot_resume_ok;
-    COLORREF marker = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : (active ? CLR_OK : CLR_BORDER));
-    if (capturing) {
-      HBRUSH b = CreateSolidBrush(CLR_ACCENT_SOFT);
-      fill_rect(dc, d->rcItem, b);
-      DeleteObject(b);
-    } else {
-      fill_rect(dc, d->rcItem, pressed ? A.b_accent_soft : (hot ? A.b_panel2 : A.b_panel));
-    }
-    flat_frame(dc, d->rcItem, marker);
+    COLORREF edge = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : (active ? mix_color(CLR_BORDER, CLR_OK, 35) : CLR_BORDER));
+    COLORREF fill = capturing ? CLR_ACCENT_SOFT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
+    round_panel(dc, d->rcItem, S(7), fill, edge);
     wchar_t hot_label[96];
     GetWindowTextW(d->hwndItem, hot_label, 96);
     RECT tr = d->rcItem;
     tr.left += S(4);
     tr.right -= S(4);
-    draw_str(dc, hot_label, tr, A.f_button, CLR_TEXT,
+    draw_str(dc, hot_label, tr, A.f_button, capturing ? CLR_ACCENT : CLR_TEXT,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     return;
   }
@@ -3102,11 +3137,11 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   GetWindowTextW(d->hwndItem, label, 96);
   BOOL capturing = (A.capture == d->CtlID);
   BOOL hot = A.hover_ctl == (int)d->CtlID;
-  HBRUSH bg = capturing ? A.b_accent : (pressed ? A.b_accent_soft : (hot ? A.b_panel2 : A.b_panel));
-  COLORREF border = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : CLR_BORDER);
-  COLORREF fg = capturing ? CLR_DARK : CLR_TEXT;
-  fill_rect(dc, d->rcItem, bg);
-  flat_frame(dc, d->rcItem, border);
+  BOOL is_clear = (d->CtlID == ID_CLEAR);
+  COLORREF fill = capturing ? CLR_ACCENT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
+  COLORREF border = capturing ? CLR_ACCENT : (hot ? (is_clear ? mix_color(CLR_BORDER, CLR_DANGER, 35) : CLR_ACCENT) : CLR_BORDER);
+  COLORREF fg = capturing ? CLR_DARK : (is_clear && hot ? mix_color(CLR_TEXT, CLR_DANGER, 25) : CLR_TEXT);
+  round_panel(dc, d->rcItem, S(6), fill, border);
   draw_str(dc, label, d->rcItem, A.f_button, fg,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
@@ -5401,8 +5436,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI polish: hid tooltips while dropdowns are open, removed header gap, spelled out characters, "
-         L"and kept auto-numbered configs with renaming disabled.";
+  return L"UI redesign: rounded cards, unified Message Pool toolbar, cleaner editor highlight, "
+         L"stacked hotkey rows, and a cleaner status bar.";
 }
 
 static void about_layout(HWND hwnd) {
