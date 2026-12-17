@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.23"
+#define APP_VERSION    L"v1.11.24"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -3823,7 +3823,9 @@ static void pools_load(void) {
         memcpy(name, ns, (size_t)nlen * sizeof(wchar_t));
         name[nlen] = 0;
         sanitize_pool_name(name);
-        if (!name[0]) StringCchCopyW(name, 64, L"Pool");
+        if (!name[0]) StringCchCopyW(name, 64, L"1");
+        /* Migrate legacy default name to the numeric scheme. */
+        if (_wcsicmp(name, L"Main") == 0) StringCchCopyW(name, 64, L"1");
         if (*p == L'\t') p++;
         long tlen = wcstol(p, &end, 10);
         if (end == p) break;
@@ -5434,8 +5436,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI polish: removed rounded-control corner bleed, toned down button sizing, "
-         L"cleaned the status bar, and kept message/pool labels consistent.";
+  return L"Text polish: default Message Pool name is 1 (auto-numbered), legacy Main configs map to 1, "
+         L"and Auto-stop uses messages (plural).";
 }
 
 static void about_layout(HWND hwnd) {
