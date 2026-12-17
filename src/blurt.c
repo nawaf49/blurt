@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.27"
+#define APP_VERSION    L"v1.11.28"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1917,30 +1917,31 @@ static void layout(void) {
   int type_w2 = text_w(mdc, A.f_body, L"Clipboard");
   if (type_w2 > type_w) type_w = type_w2;
   type_w += S(40);
-  int jit_w = text_w(mdc, A.f_sub, L"Random") + S(34);
-  int shift_w = text_w(mdc, A.f_sub, L"Shift+Enter") + S(34);
-  int focus_w = text_w(mdc, A.f_sub, L"Focus Lock") + S(34);
-  int click_w = text_w(mdc, A.f_sub, L"Click steps (32)") + S(44);
-  int tray_w = text_w(mdc, A.f_sub, L"Tray") + S(34);
-  int auto_w = text_w(mdc, A.f_sub, L"Auto-stop") + S(26);
-  int after_w = text_w(mdc, A.f_sub, L"after");
-  int msgs_w = text_w(mdc, A.f_sub, L"messages");
+  int jit_w = text_w(mdc, A.f_body, L"Random") + S(28);
+  int shift_w = text_w(mdc, A.f_body, L"Shift+Enter") + S(28);
+  int focus_w = text_w(mdc, A.f_body, L"Focus Lock") + S(28);
+  int startup_w = text_w(mdc, A.f_body, L"Start with Windows") + S(28);
+  int tray_w = text_w(mdc, A.f_body, L"Tray") + S(28);
+  int click_w = text_w(mdc, A.f_body, L"Click steps (32)") + S(28);
+  int auto_w = text_w(mdc, A.f_body, L"Auto-stop") + S(28);
+  int after_w = text_w(mdc, A.f_sub, L"After") + S(4);
+  int msgs_w = text_w(mdc, A.f_sub, L"Messages") + S(4);
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
   int stop_val_w = A.compact ? S(34) : S(38);
-  int row3_sep = A.compact ? S(10) : S(14);
-  int row4_sep = A.compact ? S(8) : S(10); /* compact; keeps side-by-side layout */
   int row4_gap = A.compact ? S(4) : S(6);
-  int row2_w = order_w + type_w + jit_w + shift_w + gap2 * 3;
-  int row3_w = focus_w + row3_sep + click_w;
-  int autostop_w = auto_w + S(6) + after_w + row4_gap + stop_val_w +
-      row4_gap + unit_w + S(4) + stop_val_w + S(4) + msgs_w;
-  int row4_w = autostop_w + row4_sep + tray_w;
+  int row2_w = order_w + type_w + gap2;
+  /* Five toggles share one row; size the panel so none of them can collide. */
+  int toggle_row_w = jit_w + shift_w + focus_w + startup_w + tray_w + gap2 * 4;
+  int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
+      row4_gap + unit_w + S(8) + stop_val_w + S(8) + msgs_w;
+  /* Row 4 includes the Click steps button - do not clip it on the right. */
+  int row4_w = click_w + S(18) + autostop_w;
   int run_w = A.compact ? S(250) : S(300);
   int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
   if (run_w < run_needed) run_w = run_needed;
   if (run_w < row2_w) run_w = row2_w;
-  if (run_w < row3_w) run_w = row3_w;
+  if (run_w < toggle_row_w) run_w = toggle_row_w;
   if (run_w < row4_w) run_w = row4_w;
   int hot_gap = A.compact ? S(8) : S(10);
   int hot_btn_min = A.compact ? S(38) : S(44);
@@ -1953,7 +1954,7 @@ static void layout(void) {
   int run_top = 0;
   int group_h = run_top + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
-      field_h + S(2);
+      field_h + S(14);
   int avail = W - 2 * m - 2 * pad - gap;
   BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
@@ -2048,17 +2049,11 @@ static void layout(void) {
       chk_w, field_h, TRUE);
 
   int ry = fy + field_h + row_gap;
-  int row2_spare = run_w - (order_w + type_w + jit_w + shift_w);
-  int row2_gap = row2_spare / 3;
-  if (row2_gap < gap2) row2_gap = gap2;
-  /* Keep the Random/Shift+Enter pair tight; distribute only the slack before
-     them so the toggle row doesn't look stretched apart. */
-  int tail_gap = gap2;
-  if (row2_gap > gap2 + S(10)) {
-    tail_gap = gap2 + (row2_gap - gap2) / 3;
-    if (tail_gap > gap2 + S(6)) tail_gap = gap2 + S(6);
-    row2_gap = (row2_spare - tail_gap) / 2;
-  }
+  /* Row 2 holds only the two dropdowns; distribute slack with a sane cap. */
+  int row2_spare = run_w - (order_w + type_w);
+  int row2_gap = gap2;
+  if (row2_spare > gap2) row2_gap = row2_spare / 2;
+  if (row2_gap > gap2 + S(28)) row2_gap = gap2 + S(28);
   set_rect(&A.rc_order, A.rc_msg.left, ry,
       A.rc_msg.left + order_w, ry + field_h);
   set_rect(&A.rc_typing, A.rc_order.right + row2_gap, ry,
@@ -2069,7 +2064,6 @@ static void layout(void) {
       A.rc_typing.right - A.rc_typing.left, A.rc_typing.bottom - A.rc_typing.top, TRUE);
 
   int ry2 = ry + field_h + row_gap;
-  int startup_w = text_w(mdc, A.f_sub, L"Start with Windows") + S(28);
   int tray_w2 = tray_w;
   /* Row 3: on/off toggles grouped together (Random, Shift+Enter, Focus Lock, Start with Windows, Tray). */
   set_rect(&A.rc_jitter, A.rc_msg.left, ry2, A.rc_msg.left + jit_w, ry2 + field_h);
@@ -2094,8 +2088,6 @@ static void layout(void) {
   int ry3 = ry2 + field_h + row_gap;
   /* Row 4: Click steps + Auto-stop controls, cleanly spaced. */
   int click_w2 = click_w;
-  int max_click = S(150);
-  if (click_w2 > max_click) click_w2 = max_click;
   set_rect(&A.rc_clicks, A.rc_msg.left, ry3,
       A.rc_msg.left + click_w2, ry3 + field_h);
   MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
@@ -2104,7 +2096,7 @@ static void layout(void) {
   int auto_x = A.rc_clicks.right + S(18);
   set_rect(&A.rc_autostop, auto_x, ry3,
       auto_x + auto_w, ry3 + field_h);
-  int mins_x = A.rc_autostop.right + S(6) + after_w + row4_gap;
+  int mins_x = A.rc_autostop.right + S(8) + after_w + row4_gap;
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
   set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
@@ -2135,7 +2127,9 @@ static void layout(void) {
   set_rect(&A.rc_hot_group, A.rc_hot.left, hot_block_top, A.rc_hot.right, hot_block_top);
   SetRectEmpty(&A.rc_hot_labels);
   SetRectEmpty(&A.rc_hot_hint);
-  int hot_label_w = A.compact ? S(54) : S(64);
+  HDC hdc_hot = GetDC(A.hwnd);
+  int hot_label_w = text_w(hdc_hot, A.f_body, L"Resume") + S(16);
+  ReleaseDC(A.hwnd, hdc_hot);
   int keycap_left = A.rc_hot.left + hot_label_w + S(12);
   int keycap_right = A.rc_hot.right;
   int hy = hot_block_top;
@@ -2481,9 +2475,6 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
-  int switch_w = S(38);
-  SetRectEmpty(&A.rc_boot);
-
   wchar_t state_label[96];
   if (A.running && !A.paused && A.run_pass > 0 && A.run_line_total > 0) {
     if (A.run_infinite)
@@ -2579,11 +2570,11 @@ static void paint(HDC dc, RECT client) {
   if (label_y < A.rc_msg.top) label_y = A.rc_msg.top;
   RECT after = { A.rc_autostop.right + S(8), A.rc_stop_mins.top,
                  A.rc_stop_mins.left - S(3), A.rc_stop_mins.bottom };
-  draw_str(dc, L"after", after, A.f_sub,
+  draw_str(dc, L"After", after, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT msgsl = { A.rc_stop_msgs.right + S(8), A.rc_stop_msgs.top,
-                 A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
+                 A.rc_msg.right, A.rc_stop_msgs.bottom };
   draw_str(dc, L"Messages", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -2776,6 +2767,10 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
       fill_circle(dc, dot, CLR_ACCENT);
       lead = pad_x + S(10);
     }
+    RECT tr = { d->rcItem.left + lead, d->rcItem.top,
+                d->rcItem.right - pad_x, d->rcItem.bottom };
+    draw_str(dc, label, tr, A.f_body, CLR_TEXT,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     return;
   }
 
@@ -2844,9 +2839,10 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
                 d->rcItem.right - S(22), d->rcItem.bottom };
     wchar_t stats[80];
+    const wchar_t *line_word = (A.lines == 1) ? L"Line" : L"Lines";
     StringCchPrintfW(stats, 80,
-        L"%d Characters \x00B7 %d Words \x00B7 %d Lines",
-        A.chars, A.words, A.lines);
+        L"%d Characters \x00B7 %d Words \x00B7 %d %s",
+        A.chars, A.words, A.lines, line_word);
     int stats_w = text_w(dc, A.f_sub, stats);
     int stats_right = d->rcItem.right - S(24);
     int stats_left = stats_right - stats_w;
@@ -5203,7 +5199,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI polish: clean line numbers and active-line highlight, uncluttered control rows, and consistent capitalized labels.";
+  return L"UI fixes: no clipped labels, no empty button, full auto-stop row, and correct Line/Lines pluralization.";
 }
 
 static void about_layout(HWND hwnd) {
