@@ -10,8 +10,6 @@
 
 [Features](#features) • [Quick Start](#quick-start) • [Hotkeys](#hotkeys) • [Build](#build-from-source)
 
-<img src="assets/screenshot.png" alt="Blurt UI" width="760" />
-
 </div>
 
 ## Features
