@@ -10,11 +10,13 @@
 
 [Features](#features) • [Quick Start](#quick-start) • [Hotkeys](#hotkeys) • [Build](#build-from-source)
 
+<img src="assets/screenshot.png" alt="Blurt UI" width="760" />
+
 </div>
 
 ## Features
 
-- **Unlimited Message Pools:** Keep separate text pools for different tasks, auto-numbered (`1`, `2`, `3`, …) with renaming disabled.
+- **Unlimited Message Pools:** Keep separate text pools for different tasks, auto-numbered (`1`, `2`, `3`, ...) with renaming disabled.
 - **Flexible Delivery:** Send lines in Sequential, Random, or Shuffle order using simulated keystrokes or clipboard paste, with Enter or Shift+Enter line endings.
 - **Timing & Auto-Stop:** Control loops and delays (Seconds to Years), add Random delay variance, and stop automatically after a time limit or message count.
 - **Click Steps:** Run an ordered list of coordinate clicks before or during a run, with per-step delay and enable/disable controls.
