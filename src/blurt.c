@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.25"
+#define APP_VERSION    L"v1.11.26"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -34,7 +34,6 @@
 #define CHOICE_POPUP_CLASS L"BlurtChoicePopup"
 #define ABOUT_CLASS      L"BlurtAbout"
 #define CLICKSEQ_CLASS   L"BlurtClickSeq"
-#define TIP_CLASS        L"BlurtTip"
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_DONE     (WM_APP + 2)
 #define WM_APP_ERROR    (WM_APP + 3)
@@ -43,8 +42,6 @@
 #define WM_APP_RUNINFO  (WM_APP + 6)
 #define WM_APP_POOL_OK  (WM_APP + 10)
 #define WM_APP_POOL_CANCEL (WM_APP + 11)
-#define WM_APP_TIP_SHOW (WM_APP + 12)
-#define WM_APP_TIP_HIDE (WM_APP + 13)
 #define WM_APP_TRAY     (WM_APP + 14)
 #define WM_APP_CLICKSTATUS (WM_APP + 15)
 #define WM_APP_CLICKS_DONE (WM_APP + 16)
@@ -57,7 +54,7 @@ enum {
   ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_FOCUS,
   ID_CLICKS, ID_STOP_UNIT,
   ID_FIND = 200, ID_FIND_PREV, ID_FIND_NEXT, ID_FIND_CLOSE,
-  ID_OPT_TRAY = 210, ID_OPT_AUTOSTOP = 213, ID_OPT_MINUTES, ID_OPT_MESSAGES
+  ID_OPT_TRAY = 210, ID_OPT_AUTOSTOP = 213, ID_OPT_MINUTES, ID_OPT_MESSAGES, ID_OPT_STARTUP
 };
 
 #define HIST_MAX 40
@@ -112,7 +109,7 @@ typedef struct {
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
   HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_focus;
   HWND btn_clicks;
-  HWND chk_tray, chk_autostop;
+  HWND chk_tray, chk_autostop, chk_startup;
   HWND edit_stop_mins, edit_stop_msgs;
   HWND stop_unit;
   HWND find_edit, find_prev, find_next, find_close;
@@ -133,7 +130,6 @@ typedef struct {
   RECT rc_badge, rc_logo, rc_title;
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
-  wchar_t pool_tip[192];
   int status_tone, state_tone;
   UINT hot_start_vk, hot_start_mods, hot_stop_vk, hot_stop_mods;
   UINT hot_pause_vk, hot_pause_mods, hot_resume_vk, hot_resume_mods;
@@ -213,23 +209,8 @@ static RECT confirm_rc_cancel, confirm_rc_clear;
 static wchar_t confirm_title[96], confirm_body[320], confirm_accept[32];
 static BOOL confirm_danger;
 
-/* Custom tip window: unlike the common-control tooltip it never times out.
-   It stays up for as long as the pointer remains over its tool. */
-typedef struct {
-  HWND tool;
-  const wchar_t *text;
-} Tip;
-#define TIP_MAX 32
-static Tip g_tips[TIP_MAX];
-static int g_tip_count;
-static HWND g_tip_hwnd, g_tip_owner;
-static wchar_t g_tip_text[512];
-static BOOL g_tip_badge;
-static BOOL g_startup_hover;
+/* Hover tooltips removed intentionally (usage details live in README). */
 static BOOL g_title_hover;
-static void tip_register(HWND tool, const wchar_t *text);
-static void tip_hide(void);
-static void tip_refresh(HWND tool);
 
 static Pool *g_pools;
 static int g_pool_count, g_pool_cap, g_pool_index, g_next_pool_id = 1;
@@ -281,7 +262,6 @@ static BOOL request_update_check(void);
 static void pool_touch(void);
 static void pools_save(void);
 static void refresh_pool_label(void);
-static void refresh_pool_tooltip(void);
 static void close_pool_popup(void);
 static void save_settings(void);
 static void close_choice_popup(void);
@@ -1321,9 +1301,8 @@ cleanup:
 
 /* ---------- ui state ---------- */
 static void set_status(const wchar_t *text, int tone) {
-  StringCchCopyW(A.status, 256, text);
-  A.status_tone = tone;
-  InvalidateRect(A.hwnd, &A.rc_status, FALSE);
+  (void)text;
+  (void)tone;
 }
 
 static void set_state(const wchar_t *text, int tone) {
@@ -1551,7 +1530,6 @@ static void update_count(void) {
   sync_editor_scrollbar(FALSE);
   InvalidateRect(A.gutter, NULL, TRUE);
   InvalidateRect(A.btn_pool, NULL, FALSE);
-  refresh_pool_tooltip();
   pool_touch();
 }
 
@@ -1606,6 +1584,7 @@ static void apply_fonts(void) {
   SendMessageW(A.chk_focus, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_clicks, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_tray, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
+  SendMessageW(A.chk_startup, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_autostop, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.edit_stop_mins, WM_SETFONT, (WPARAM)A.f_num, TRUE);
   SendMessageW(A.edit_stop_msgs, WM_SETFONT, (WPARAM)A.f_num, TRUE);
@@ -1628,7 +1607,6 @@ static void apply_fonts(void) {
   SendMessageW(A.btn_hot_pause, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.btn_hot_resume, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.btn_pool, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-  tip_hide();
 }
 
 static void rebuild_fonts(void) {
@@ -1679,191 +1657,6 @@ static void center_window(HWND hwnd) {
 }
 
 /* ---------- controls ---------- */
-static void tip_hide(void) {
-  if (g_tip_hwnd && IsWindowVisible(g_tip_hwnd)) ShowWindow(g_tip_hwnd, SW_HIDE);
-  g_tip_owner = NULL;
-  g_tip_badge = FALSE;
-}
-
-static BOOL tip_blocked(void) {
-  return pool_popup != NULL || A.unit_popup != NULL || A.order_popup != NULL;
-}
-
-static const wchar_t *tip_lookup(HWND tool) {
-  for (int i = 0; i < g_tip_count; i++)
-    if (g_tips[i].tool == tool) return g_tips[i].text;
-  return NULL;
-}
-
-/* Show a tip just below its tool (above it when there is no room below). The
-   tip has no lifetime timer: it stays until the pointer leaves the tool. */
-static void tip_show_at(const wchar_t *text, const RECT *tool, HWND owner) {
-  if (!g_tip_hwnd || !text || !*text || tip_blocked()) { tip_hide(); return; }
-  StringCchCopyW(g_tip_text, 512, text);
-  g_tip_owner = owner;
-
-  HDC dc = GetDC(g_tip_hwnd);
-  HGDIOBJ of = SelectObject(dc, A.f_sub);
-  RECT calc = { 0, 0, S(300), 0 };
-  DrawTextW(dc, g_tip_text, -1, &calc,
-      DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-  SelectObject(dc, of);
-  ReleaseDC(g_tip_hwnd, dc);
-
-  int tw = calc.right + S(20);
-  int th = calc.bottom + S(14);
-  if (tw < S(44)) tw = S(44);
-
-  POINT anchor = { tool->left, tool->top };
-  MONITORINFO mi;
-  ZeroMemory(&mi, sizeof(mi));
-  mi.cbSize = sizeof(mi);
-  HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
-  if (!GetMonitorInfoW(mon, &mi)) {
-    mi.rcWork.left = tool->left;
-    mi.rcWork.top = tool->top;
-    mi.rcWork.right = tool->right + tw;
-    mi.rcWork.bottom = tool->bottom + th;
-  }
-
-  int x = tool->left;
-  int y = tool->bottom + S(4);
-  if (y + th > mi.rcWork.bottom) y = tool->top - th - S(4);
-  if (y < mi.rcWork.top) y = mi.rcWork.top;
-  if (x + tw > mi.rcWork.right) x = mi.rcWork.right - tw;
-  if (x < mi.rcWork.left) x = mi.rcWork.left;
-
-  SetWindowPos(g_tip_hwnd, HWND_TOPMOST, x, y, tw, th,
-      SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  InvalidateRect(g_tip_hwnd, NULL, TRUE);
-  UpdateWindow(g_tip_hwnd);
-}
-
-static void tip_refresh(HWND tool) {
-  if (!tool || g_tip_owner != tool || !g_tip_hwnd ||
-      !IsWindowVisible(g_tip_hwnd)) return;
-  RECT r;
-  GetWindowRect(tool, &r);
-  tip_show_at(tip_lookup(tool), &r, tool);
-}
-
-static LRESULT CALLBACK tip_child_proc(HWND hwnd, UINT msg, WPARAM wParam,
-    LPARAM lParam, UINT_PTR id, DWORD_PTR ref) {
-  (void)ref;
-  switch (msg) {
-    case WM_MOUSEMOVE: {
-      int cid = GetDlgCtrlID(hwnd);
-      if (cid == ID_CLICKS || cid == ID_ORDER || cid == ID_TYPING ||
-          cid == ID_UNIT || cid == ID_STOP_UNIT || cid == ID_POOL ||
-          cid == ID_HOT_START || cid == ID_HOT_STOP ||
-          cid == ID_HOT_PAUSE || cid == ID_HOT_RESUME) {
-        if (A.hover_ctl != cid) {
-          A.hover_ctl = cid;
-          InvalidateRect(hwnd, NULL, TRUE);
-        }
-      }
-      TRACKMOUSEEVENT tme;
-      tme.cbSize = sizeof(tme);
-      tme.dwFlags = TME_LEAVE;
-      tme.hwndTrack = hwnd;
-      tme.dwHoverTime = 0;
-      TrackMouseEvent(&tme);
-      PostMessageW(A.hwnd, WM_APP_TIP_SHOW, (WPARAM)hwnd, 0);
-      break;
-    }
-    case WM_MOUSELEAVE:
-    case WM_LBUTTONDOWN:
-    case WM_RBUTTONDOWN:
-    case WM_MBUTTONDOWN:
-    case WM_MOUSEWHEEL: {
-      int cid = GetDlgCtrlID(hwnd);
-      if (A.hover_ctl == cid) {
-        A.hover_ctl = 0;
-        InvalidateRect(hwnd, NULL, TRUE);
-      }
-      PostMessageW(A.hwnd, WM_APP_TIP_HIDE, (WPARAM)hwnd, 0);
-      break;
-    }
-    case WM_NCDESTROY:
-      RemoveWindowSubclass(hwnd, tip_child_proc, id);
-      break;
-  }
-  return DefSubclassProc(hwnd, msg, wParam, lParam);
-}
-
-static void tip_register(HWND tool, const wchar_t *text) {
-  if (!tool || g_tip_count >= TIP_MAX) return;
-  g_tips[g_tip_count].tool = tool;
-  g_tips[g_tip_count].text = text;
-  SetWindowSubclass(tool, tip_child_proc, 1, (DWORD_PTR)g_tip_count);
-  g_tip_count++;
-}
-
-static LRESULT CALLBACK tip_proc(HWND hwnd, UINT msg, WPARAM wParam,
-    LPARAM lParam) {
-  switch (msg) {
-    case WM_ERASEBKGND:
-      return 1;
-    case WM_NCHITTEST:
-      return HTTRANSPARENT;
-    case WM_PAINT: {
-      PAINTSTRUCT ps;
-      HDC dc = BeginPaint(hwnd, &ps);
-      RECT rc;
-      GetClientRect(hwnd, &rc);
-      fill_rect(dc, rc, A.b_panel2);
-      flat_frame(dc, rc, CLR_BORDER);
-      RECT tr = rc;
-      tr.left += S(10); tr.right -= S(10);
-      tr.top += S(7); tr.bottom -= S(7);
-      HGDIOBJ of = SelectObject(dc, A.f_sub);
-      SetBkMode(dc, TRANSPARENT);
-      SetTextColor(dc, CLR_TEXT);
-      DrawTextW(dc, g_tip_text, -1, &tr,
-          DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
-      SelectObject(dc, of);
-      EndPaint(hwnd, &ps);
-      return 0;
-    }
-    case WM_NCDESTROY:
-      g_tip_hwnd = NULL;
-      break;
-  }
-  return DefWindowProcW(hwnd, msg, wParam, lParam);
-}
-
-static void create_tips(void) {
-  g_tip_hwnd = CreateWindowExW(
-      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-      TIP_CLASS, NULL, WS_POPUP, 0, 0, 0, 0, A.hwnd, NULL,
-      GetModuleHandleW(NULL), NULL);
-  if (!g_tip_hwnd) return;
-
-  tip_register(A.btn_import, L"Open a .txt file into the Message Pool");
-  tip_register(A.btn_export, L"Save the Message Pool as a .txt file");
-  tip_register(A.btn_paste, L"Replace the Message Pool with clipboard text");
-  tip_register(A.btn_copy, L"Copy all Message Pool text to the clipboard");
-  tip_register(A.btn_clear, L"Delete all Message Pool text (asks first)");
-  StringCchCopyW(A.pool_tip, 192,
-      L"Switch, create, duplicate, or delete message pools");
-  tip_register(A.btn_pool, A.pool_tip);
-  tip_register(A.btn_hot_pause, L"Pause an active run");
-  tip_register(A.btn_hot_resume, L"Resume a paused run");
-  tip_register(A.chk_inf, L"Loop forever until you press Stop, or until an auto-stop limit is reached");
-  tip_register(A.btn_order, L"Send order: Sequential, Random, or Shuffle without repeats");
-  tip_register(A.btn_typing, L"Type simulated keystrokes, or paste each line from the clipboard");
-  tip_register(A.chk_jitter, L"Randomize each pass delay between 0 and the Delay value");
-  tip_register(A.chk_shift, L"Finish each line with Shift+Enter instead of Enter");
-  tip_register(A.chk_focus, L"Pause automatically when the focus leaves the window a run started in");
-  tip_register(A.btn_clicks, L"Run an ordered list of coordinate clicks before typing starts");
-  tip_register(A.chk_tray, L"Hide to the system tray when minimized or closed, keeping hotkeys active");
-  tip_register(A.chk_autostop, L"Stop a run automatically after a set time or number of messages");
-  tip_register(A.edit_stop_mins, L"Auto-stop after this many time units; 0 ignores the time limit");
-  tip_register(A.stop_unit, L"Choose the time unit used by the auto-stop limit");
-  tip_register(A.edit_stop_msgs, L"Auto-stop after this many messages; 0 ignores the message limit");
-  tip_register(A.gutter, L"Dimmed numbers mark blank lines.\nBlank lines are skipped when typing.");
-}
-
 static void create_controls(HWND hwnd) {
   HINSTANCE inst = GetModuleHandleW(NULL);
   DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW;
@@ -1908,6 +1701,9 @@ static void create_controls(HWND hwnd) {
 
   A.chk_tray = CreateWindowExW(0, L"BUTTON", L"Tray", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_TRAY, inst, NULL);
+  A.chk_startup = CreateWindowExW(0, L"BUTTON", L"Start with Windows", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_OPT_STARTUP, inst, NULL);
+  SetWindowSubclass(A.chk_startup, hover_btn_proc, ID_OPT_STARTUP, 0);
   A.chk_autostop = CreateWindowExW(0, L"BUTTON", L"Auto-stop", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_OPT_AUTOSTOP, inst, NULL);
   A.edit_stop_mins = CreateWindowExW(0, L"EDIT", L"0",
@@ -1975,7 +1771,6 @@ static void create_controls(HWND hwnd) {
   SetWindowSubclass(A.find_edit, find_edit_proc, 1, 0);
 
   apply_fonts();
-  create_tips();
 }
 
 static void refresh_hotkey_labels(void) {
@@ -2056,7 +1851,6 @@ static void layout(void) {
   int outer = A.compact ? S(6) : S(8);
   int header_h = A.compact ? S(36) : S(48);
   int toolbar_h = A.compact ? S(32) : S(40);
-  int status_h = A.compact ? S(26) : S(32);
   int prog_h = S(4);
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
@@ -2097,8 +1891,7 @@ static void layout(void) {
 
   int gutter_w = A.compact ? S(38) : S(46);
   int text_y = A.rc_toolbar.bottom + outer;
-  /* Tight bottom gap: RUN panel -> ACTIVITY matches editor -> RUN panel. */
-  int status_y = H - m - status_h;
+    int status_y = H - m - 0;
   int prog_y = status_y; /* progress strip is flush/hidden */
   int bottom_gap = A.compact ? S(4) : S(6);
 
@@ -2284,14 +2077,25 @@ static void layout(void) {
       A.rc_shift.right - A.rc_shift.left, A.rc_shift.bottom - A.rc_shift.top, TRUE);
 
   int ry2 = ry + field_h + row_gap;
+  int startup_w = text_w(mdc, A.f_sub, L"Start with Windows") + S(28);
+  int click_w2 = click_w;
+  int avail_opts = A.rc_msg.right - A.rc_msg.left;
+  /* Fit Startup checkbox in the same options row; shrink click button if needed. */
+  int needed = focus_w + row3_sep + click_w2 + row3_sep + startup_w;
+  if (needed > avail_opts) click_w2 = avail_opts - focus_w - row3_sep - row3_sep - startup_w;
+  if (click_w2 < S(90)) click_w2 = S(90);
   set_rect(&A.rc_focus, A.rc_msg.left, ry2,
       A.rc_msg.left + focus_w, ry2 + field_h);
   set_rect(&A.rc_clicks, A.rc_focus.right + row3_sep, ry2,
-      A.rc_focus.right + row3_sep + click_w, ry2 + field_h);
+      A.rc_focus.right + row3_sep + click_w2, ry2 + field_h);
+  set_rect(&A.rc_boot, A.rc_clicks.right + row3_sep, ry2,
+      ((A.rc_clicks.right + row3_sep + startup_w) < A.rc_msg.right ? (A.rc_clicks.right + row3_sep + startup_w) : A.rc_msg.right), ry2 + field_h);
   MoveWindow(A.chk_focus, A.rc_focus.left, A.rc_focus.top,
       A.rc_focus.right - A.rc_focus.left, A.rc_focus.bottom - A.rc_focus.top, TRUE);
   MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
       A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
+  MoveWindow(A.chk_startup, A.rc_boot.left, A.rc_boot.top,
+      A.rc_boot.right - A.rc_boot.left, A.rc_boot.bottom - A.rc_boot.top, TRUE);
 
   int ry3 = ry2 + field_h + row_gap;
   set_rect(&A.rc_tray, A.rc_msg.right - tray_w, ry3,
@@ -2351,13 +2155,10 @@ static void layout(void) {
   set_rect(&A.rc_msg_hint, A.rc_msg.left, ry3 + field_h + hint_gap,
       A.rc_msg.right, ry3 + field_h + hint_gap + hint_h);
 
-  /* The status banner carries its own top edge; keep the thin progress strip
-     hidden/flush so we don't draw a second divider line above ACTIVITY. */
-  set_rect(&A.rc_progress, m, status_y, W - m, status_y);
-  MoveWindow(A.progress, A.rc_progress.left, A.rc_progress.top,
-      A.rc_progress.right - A.rc_progress.left,
-      A.rc_progress.bottom - A.rc_progress.top, TRUE);
-  set_rect(&A.rc_status, m, status_y, W - m, status_y + status_h);
+  /* Progress bar hidden (activity status bar removed). */
+  set_rect(&A.rc_progress, m, H - m, W - m, H - m);
+  MoveWindow(A.progress, A.rc_progress.left, A.rc_progress.top, 0, 0, TRUE);
+  SetRectEmpty(&A.rc_status);
 
   refresh_hotkey_labels();
   refresh_pool_label();
@@ -2642,23 +2443,6 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 /* ---------- painting ---------- */
 /* A clean pill switch for the Start with Windows setting. Borderless,
    supersampled shapes keep the track and knob smooth at every DPI. */
-static void draw_startup_switch(HDC dc, RECT r, BOOL on, BOOL hover) {
-  int h = r.bottom - r.top;
-  COLORREF track = on
-      ? (hover ? mix_color(CLR_ACCENT, CLR_TEXT, 14) : CLR_ACCENT)
-      : (hover ? mix_color(CLR_PANEL2, CLR_TEXT, 10)
-               : mix_color(CLR_PANEL2, CLR_BG, 40));
-  /* Anti-aliased track + knob (supersampled) for crisp edges at any DPI. */
-  round_panel(dc, r, h / 2, track, track);
-  int inset = S(3);
-  int d = h - inset * 2;
-  if (d < S(8)) d = h - S(4);
-  int x = on ? (r.right - inset - d) : (r.left + inset);
-  int y = r.top + (h - d) / 2;
-  RECT knob = { x, y, x + d, y + d };
-  fill_circle(dc, knob, on ? RGB(248, 250, 252) : RGB(220, 225, 233));
-}
-
 static void paint(HDC dc, RECT client) {
   int gl = A.compact ? S(10) : S(16);
   int vo = A.compact ? S(2) : S(6);
@@ -2685,11 +2469,7 @@ static void paint(HDC dc, RECT client) {
       DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
   int switch_w = S(38);
-  int startup_label_w = text_w(dc, A.f_sub, L"Start with Windows") + S(12);
-  int startup_right = ver.left - S(4);
-  int startup_left = startup_right - (startup_label_w + S(8) + switch_w);
-  set_rect(&A.rc_boot, startup_left, A.rc_header.top, startup_right,
-      A.rc_header.bottom);
+  SetRectEmpty(&A.rc_boot);
 
   wchar_t state_label[96];
   if (A.running && !A.paused && A.run_pass > 0 && A.run_line_total > 0) {
@@ -2713,7 +2493,7 @@ static void paint(HDC dc, RECT client) {
     pill_top = A.rc_header.bottom - S(3) - pill_h;
   int pill_pad = S(10), dot_d = S(6), dot_gap = S(7), pill_pad_r = S(12);
   int badge_x = A.rc_title.right + S(11);
-  int badge_limit = A.rc_boot.left - S(4);
+  int badge_limit = ver.left - S(8);
   int badge_w = pill_pad + dot_d + dot_gap +
       text_w(dc, A.f_chip, state_label) + pill_pad_r;
   if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
@@ -2755,17 +2535,6 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, state_label, state_text, A.f_chip, pill_ink,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  int sw_h = S(20), sw_w = S(38);
-  RECT sw = { A.rc_boot.right - sw_w,
-      A.rc_header.top + ((A.rc_header.bottom - A.rc_header.top) - sw_h) / 2,
-      A.rc_boot.right, 0 };
-  sw.bottom = sw.top + sw_h;
-  RECT sl = { A.rc_boot.left, A.rc_header.top, sw.left - S(8),
-              A.rc_header.bottom };
-  draw_str(dc, L"Start with Windows", sl, A.f_sub,
-      g_startup_hover ? CLR_TEXT : (A.autostart ? CLR_TEXT : CLR_MUTED),
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  draw_startup_switch(dc, sw, A.autostart, g_startup_hover);
 
   /* Rounded toolbar card (Message Pool + actions). */
   round_panel(dc, A.rc_toolbar, S(8), CLR_PANEL, CLR_BORDER);
@@ -2843,17 +2612,7 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  /* Bottom status bar: clean rounded card, no accent strip. */
-  COLORREF tone = tone_color(A.status_tone);
-  BOOL muted = A.status_tone == TONE_MUTED;
-  COLORREF banner_fill = muted ? CLR_PANEL : mix_color(CLR_PANEL, tone, 6);
-  round_panel(dc, A.rc_status, S(6), banner_fill, CLR_BORDER);
 
-  RECT event_text = { A.rc_status.left + S(14), A.rc_status.top,
-                      A.rc_status.right - S(12), A.rc_status.bottom };
-  draw_str(dc, A.status[0] ? A.status : L"Ready \x00B7 Press F8 to start typing into the focused window.", event_text, A.f_body,
-      status_color(A.status_tone),
-      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 }
 
 static BOOL line_is_blank(int line, int idx) {
@@ -2949,7 +2708,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_INF || d->CtlID == ID_JITTER ||
       d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_FOCUS ||
-      d->CtlID == ID_OPT_TRAY || d->CtlID == ID_OPT_AUTOSTOP) {
+      d->CtlID == ID_OPT_TRAY || d->CtlID == ID_OPT_AUTOSTOP || d->CtlID == ID_OPT_STARTUP) {
     fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
     int box = S(14);
     RECT b = { d->rcItem.left + S(1),
@@ -3076,7 +2835,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     /* Draw as a clean inset control inside the toolbar card. */
     COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16) : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
-    round_panel(dc, d->rcItem, S(6), fill, (pool_popup || hot) ? CLR_ACCENT : mix_color(CLR_BORDER, CLR_BG, 20));
+    round_panel(dc, d->rcItem, S(6), fill, (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER);
     wchar_t label[96];
     GetWindowTextW(d->hwndItem, label, 96);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
@@ -3905,20 +3664,9 @@ static void refresh_pool_label(void) {
   else
     StringCchCopyW(label, 96, L"Message Pool");
   SetWindowTextW(A.btn_pool, label);
-  refresh_pool_tooltip();
   InvalidateRect(A.btn_pool, NULL, TRUE);
 }
 
-static void refresh_pool_tooltip(void) {
-  if (!A.btn_pool) return;
-  Pool *p = pool_current();
-  const wchar_t *name = (p && p->name && p->name[0]) ? p->name : L"Message Pool";
-  StringCchPrintfW(A.pool_tip, 192,
-      L"%s\n%d characters \x00B7 %d words \x00B7 %d lines\n"
-      L"Switch, create, duplicate, or delete message pools.",
-      name, A.chars, A.words, A.lines);
-  tip_refresh(A.btn_pool);
-}
 
 static void pool_switch(int idx, BOOL announce) {
   if (idx < 0 || idx >= g_pool_count || idx == g_pool_index) return;
@@ -4642,7 +4390,6 @@ static void close_pool_popup(void) {
 }
 
 static void open_pool_popup(void) {
-  tip_hide();
   if (pool_popup) { close_pool_popup(); return; }
   if (g_pool_count <= 0) return;
   close_choice_popup();
@@ -4725,7 +4472,7 @@ static void apply_hotkey(int which, UINT mods, UINT vk) {
   InvalidateRect(A.hwnd, &A.rc_header, FALSE);
 }
 
-/* Surface a startup hotkey failure in the activity banner. A key can be
+/* Surface a startup hotkey failure. A key can be
    taken by another program before Blurt starts, which would otherwise leave
    a silently dead shortcut. */
 static void hotkey_report(void) {
@@ -4830,6 +4577,7 @@ static void load_settings(void) {
   SetWindowTextW(A.stop_unit, UNIT_NAMES[A.autostop_unit]);
   A.syncing_stop = FALSE;
   A.autostart = autostart_sync();
+  if (A.chk_startup) CheckDlgButton(A.hwnd, ID_OPT_STARTUP, A.autostart ? BST_CHECKED : BST_UNCHECKED);
   refresh_run_options();
 
   const wchar_t *mod_keys[4] = {
@@ -5078,7 +4826,6 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 }
 
 static void open_unit_popup(int kind) {
-  tip_hide();
   if (A.unit_popup) {
     BOOL same = unit_popup_kind == kind;
     close_unit_popup();
@@ -5263,7 +5010,6 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 }
 
 static void open_choice_popup(int kind, HWND anchor) {
-  tip_hide();
   if (A.order_popup) {
     BOOL same = choice_kind == kind;
     close_choice_popup();
@@ -5454,7 +5200,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI polish: neutral hotkey button borders and a default Message Pool text so the editor never stays empty.";
+  return L"UI cleanup: removed hover tooltips and the bottom status bar, moved Start with Windows into the options row, and matched top card/button borders.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -6930,7 +6676,7 @@ static BOOL request_update_check(void) {
   ULONGLONG now = GetTickCount64();
   if (last_update_request && now - last_update_request < 5000) return FALSE;
   last_update_request = now;
-  last_update_poll = now; /* count a manual check as fresh activity */
+  last_update_poll = now; /* count a manual check as fresh */
   A.update_manual = TRUE;
   SetEvent(A.update_wake);
   return TRUE;
@@ -7265,11 +7011,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     }
     case WM_SHOWWINDOW:
-      if (!wParam) tip_hide();
       break;
     case WM_SIZE:
       if (A.dpi) layout();
-      tip_hide();
       break;
     case WM_GETMINMAXINFO: {
       MINMAXINFO *mmi = (MINMAXINFO *)lParam;
@@ -7446,10 +7190,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           tray_sync();
           refresh_run_options();
           save_settings();
-          set_status(A.tray ? L"Blurt will keep running in the system tray."
-                            : L"Blurt no longer uses the system tray.",
-              TONE_MUTED);
           break;
+        case ID_OPT_STARTUP: {
+          BOOL want = !A.autostart;
+          if (autostart_apply(want)) {
+            A.autostart = want;
+            CheckDlgButton(hwnd, ID_OPT_STARTUP, A.autostart ? BST_CHECKED : BST_UNCHECKED);
+          } else {
+            CheckDlgButton(hwnd, ID_OPT_STARTUP, A.autostart ? BST_CHECKED : BST_UNCHECKED);
+          }
+          refresh_run_options();
+          save_settings();
+          break;
+        }
         case ID_OPT_AUTOSTOP:
           A.autostop_on = !A.autostop_on;
           refresh_run_options();
@@ -7590,11 +7343,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
     case WM_MOUSEMOVE: {
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-      BOOL over_boot = PtInRect(&A.rc_boot, pt) != 0;
-      if (over_boot != g_startup_hover) {
-        g_startup_hover = over_boot;
-        InvalidateRect(hwnd, &A.rc_boot, FALSE);
-      }
+
       BOOL over_title = PtInRect(&A.rc_title, pt) != 0 ||
           PtInRect(&A.rc_logo, pt) != 0;
       if (over_title != g_title_hover) {
@@ -7603,55 +7352,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       }
       const wchar_t *text = NULL;
       RECT anchor = { 0, 0, 0, 0 };
-      wchar_t stats[512];
-      BOOL is_badge = FALSE;
-      if (over_title) {
-        text = L"Open Blurt on GitHub";
-        anchor = A.rc_logo;
-        anchor.right = A.rc_title.right;
-      } else if (PtInRect(&A.rc_boot, pt)) {
-        text = L"Start Blurt with Windows";
-        anchor = A.rc_boot;
-      } else if (PtInRect(&A.rc_version, pt)) {
-        text = L"Version, shortcuts and update check";
-        anchor = A.rc_version;
-      } else if (PtInRect(&A.rc_badge, pt)) {
-        session_stats_text(stats, 512);
-        text = stats;
-        anchor = A.rc_badge;
-        is_badge = TRUE;
-      }
-      if (text) {
-        TRACKMOUSEEVENT tme;
-        tme.cbSize = sizeof(tme);
-        tme.dwFlags = TME_LEAVE;
-        tme.hwndTrack = hwnd;
-        tme.dwHoverTime = 0;
-        TrackMouseEvent(&tme);
-        POINT tl = { anchor.left, anchor.top };
-        POINT br = { anchor.right, anchor.bottom };
-        ClientToScreen(hwnd, &tl);
-        ClientToScreen(hwnd, &br);
-        RECT screen = { tl.x, tl.y, br.x, br.y };
-        g_tip_badge = is_badge;
-        if (!(g_tip_owner == hwnd && g_tip_hwnd &&
-              IsWindowVisible(g_tip_hwnd) && !lstrcmpW(g_tip_text, text)))
-          tip_show_at(text, &screen, hwnd);
-      } else if (g_tip_owner == hwnd) {
-        tip_hide();
-      }
+      (void)pt;
       break;
     }
     case WM_MOUSELEAVE:
-      if (g_startup_hover) {
-        g_startup_hover = FALSE;
-        InvalidateRect(hwnd, &A.rc_boot, FALSE);
-      }
+
       if (g_title_hover) {
         g_title_hover = FALSE;
         InvalidateRect(hwnd, &A.rc_header, FALSE);
       }
-      if (g_tip_owner == hwnd) tip_hide();
       break;
     case WM_SETCURSOR: {
       POINT pt;
@@ -7659,7 +7368,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       ScreenToClient(hwnd, &pt);
       if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_title, pt) ||
           PtInRect(&A.rc_logo, pt) ||
-          PtInRect(&A.rc_boot, pt) || PtInRect(&A.rc_badge, pt)) {
+          PtInRect(&A.rc_badge, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
       }
@@ -7672,19 +7381,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         set_status(L"Opened Blurt on GitHub.", TONE_MUTED);
         break;
       }
-      if (PtInRect(&A.rc_boot, pt)) {
-        BOOL want = !A.autostart;
-        if (autostart_apply(want)) {
-          A.autostart = want;
-          set_status(want ? L"Blurt starts with Windows."
-                          : L"Blurt will not start with Windows.", TONE_MUTED);
-        } else {
-          set_status(L"Could not change the Windows startup setting.",
-              TONE_ERROR);
-        }
-        InvalidateRect(hwnd, &A.rc_header, FALSE);
-        break;
-      }
       if (PtInRect(&A.rc_version, pt))
         toggle_about_popup();
       break;
@@ -7692,30 +7388,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_SETFOCUS:
       if (!A.running && !A.capture && !focus_to_unit) SetFocus(A.text);
       break;
-    case WM_ACTIVATE:
-      if (LOWORD(wParam) == WA_INACTIVE) tip_hide();
-      break;
     case WM_HOTKEY:
       if (modal_active || A.capture) break;
       if (wParam == 1) start_typing();
       else if (wParam == 2) stop_typing();
       else if (wParam == 3) pause_typing();
       else if (wParam == 4) resume_typing();
-      break;
-    case WM_APP_TIP_SHOW: {
-      if (tip_blocked()) { tip_hide(); break; }
-      const wchar_t *text = tip_lookup((HWND)wParam);
-      if (!text) break;
-      if (g_tip_owner == (HWND)wParam && g_tip_hwnd &&
-          IsWindowVisible(g_tip_hwnd) && !lstrcmpW(g_tip_text, text))
-        break;
-      RECT r;
-      GetWindowRect((HWND)wParam, &r);
-      tip_show_at(text, &r, (HWND)wParam);
-      break;
-    }
-    case WM_APP_TIP_HIDE:
-      if (!wParam || (HWND)wParam == g_tip_owner) tip_hide();
       break;
     case WM_APP_PROGRESS:
       A.typed = (int)lParam;
@@ -7789,19 +7467,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (wParam == 1) {
         maybe_apply_update();
         ensure_update_poll();
-        if (g_tip_badge && g_tip_owner == A.hwnd && g_tip_hwnd &&
-            IsWindowVisible(g_tip_hwnd)) {
-          wchar_t live[512];
-          session_stats_text(live, 512);
-          if (lstrcmpW(live, g_tip_text) != 0) {
-            POINT tl = { A.rc_badge.left, A.rc_badge.top };
-            POINT br = { A.rc_badge.right, A.rc_badge.bottom };
-            ClientToScreen(A.hwnd, &tl);
-            ClientToScreen(A.hwnd, &br);
-            RECT screen = { tl.x, tl.y, br.x, br.y };
-            tip_show_at(live, &screen, A.hwnd);
-          }
-        }
         if (pool_dirty) pools_save();
         if (cleanup_ticks > 0) {
           if (cleanup_update_files()) cleanup_ticks = 0;
@@ -7848,7 +7513,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       KillTimer(hwnd, 3);
       KillTimer(hwnd, 4);
       KillTimer(hwnd, 5);
-      tip_hide();
       close_unit_popup();
       close_pool_popup();
       close_choice_popup();
@@ -7882,7 +7546,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (A.update_thread) CloseHandle(A.update_thread);
       if (A.update_stop) CloseHandle(A.update_stop);
       if (A.update_wake) CloseHandle(A.update_wake);
-      if (g_tip_hwnd && IsWindow(g_tip_hwnd)) DestroyWindow(g_tip_hwnd);
       history_free_all(A.hist, &A.hist_n);
       history_free_all(A.redo, &A.redo_n);
       free(A.update_path);
@@ -8002,15 +7665,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   clickseq.lpszClassName = CLICKSEQ_CLASS;
   RegisterClassExW(&clickseq);
 
-  WNDCLASSEXW tip;
-  ZeroMemory(&tip, sizeof(tip));
-  tip.cbSize = sizeof(tip);
-  tip.style = CS_DROPSHADOW;
-  tip.lpfnWndProc = tip_proc;
-  tip.hInstance = inst;
-  tip.hCursor = LoadCursorW(NULL, IDC_ARROW);
-  tip.lpszClassName = TIP_CLASS;
-  RegisterClassExW(&tip);
 
   WNDCLASSEXW wc;
   ZeroMemory(&wc, sizeof(wc));
