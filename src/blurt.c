@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.22"
+#define APP_VERSION    L"v1.11.23"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2055,8 +2055,8 @@ static void layout(void) {
   int gap = A.compact ? S(10) : S(14);
   int outer = A.compact ? S(6) : S(8);
   int header_h = A.compact ? S(36) : S(48);
-  int toolbar_h = A.compact ? S(34) : S(42);
-  int status_h = A.compact ? S(28) : S(34);
+  int toolbar_h = A.compact ? S(32) : S(40);
+  int status_h = A.compact ? S(26) : S(32);
   int prog_h = S(4);
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
@@ -2080,8 +2080,8 @@ static void layout(void) {
   total_w += 4 * btn_gap;
 
   int inner_pad = S(10);
-  int inner_top = A.rc_toolbar.top + S(6);
-  int inner_h = A.rc_toolbar.bottom - A.rc_toolbar.top - S(12);
+  int inner_top = A.rc_toolbar.top + S(7);
+  int inner_h = A.rc_toolbar.bottom - A.rc_toolbar.top - S(14);
   int small_start = A.rc_toolbar.right - inner_pad - total_w;
   if (small_start < A.rc_toolbar.left + inner_pad) small_start = A.rc_toolbar.left + inner_pad;
   int bx = small_start;
@@ -2323,7 +2323,7 @@ static void layout(void) {
   center_numeric_edit(A.edit_stop_msgs);
 
   /* HOTKEYS: stacked vertical rows (label left, keycap button right). */
-  int hot_row_h = A.compact ? S(28) : S(32);
+  int hot_row_h = A.compact ? S(24) : S(28);
   int hot_row_gap = A.compact ? S(6) : S(8);
   int hot_block_h = hot_row_h * 4 + hot_row_gap * 3;
   int hot_block_top = A.rc_hot.top +
@@ -2802,7 +2802,7 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT msgsl = { A.rc_stop_msgs.right + S(8), A.rc_stop_msgs.top,
                  A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
-  draw_str(dc, L"Messages", msgsl, A.f_sub,
+  draw_str(dc, L"messages", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -2843,21 +2843,13 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  /* Bottom status bar: rounded card with a subtle blue accent strip. */
+  /* Bottom status bar: clean rounded card, no accent strip. */
   COLORREF tone = tone_color(A.status_tone);
   BOOL muted = A.status_tone == TONE_MUTED;
   COLORREF banner_fill = muted ? CLR_PANEL : mix_color(CLR_PANEL, tone, 6);
-  round_panel(dc, A.rc_status, S(8), banner_fill, CLR_BORDER);
-  {
-    RECT accent = { A.rc_status.left + S(8), A.rc_status.top + S(7),
-                    A.rc_status.left + S(11), A.rc_status.bottom - S(7) };
-    COLORREF astrip = muted ? CLR_ACCENT : tone;
-    HBRUSH ab = CreateSolidBrush(astrip);
-    fill_rect(dc, accent, ab);
-    DeleteObject(ab);
-  }
+  round_panel(dc, A.rc_status, S(6), banner_fill, CLR_BORDER);
 
-  RECT event_text = { A.rc_status.left + S(20), A.rc_status.top,
+  RECT event_text = { A.rc_status.left + S(14), A.rc_status.top,
                       A.rc_status.right - S(12), A.rc_status.bottom };
   draw_str(dc, A.status[0] ? A.status : L"Ready \x00B7 Press F8 to start typing into the focused window.", event_text, A.f_body,
       status_color(A.status_tone),
@@ -2994,7 +2986,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     COLORREF edge = g_click_on ? CLR_ACCENT
         : (hot ? mix_color(CLR_BORDER, CLR_ACCENT, 65) : CLR_BORDER);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    round_panel(dc, d->rcItem, S(5), fill, edge);
+    round_panel(dc, d->rcItem, S(6), fill, edge);
 
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
@@ -3030,6 +3022,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         ((d->CtlID == ID_ORDER && choice_kind == 1) ||
          (d->CtlID == ID_TYPING && choice_kind == 2));
     BOOL hot = A.hover_ctl == (int)d->CtlID;
+    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2);
     COLORREF edge = (open || hot) ? CLR_ACCENT : CLR_BORDER;
     round_panel(dc, d->rcItem, S(6), fill, edge);
@@ -3059,7 +3052,8 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     int ui = stop ? A.autostop_unit : A.unit_index;
     if (ui < 0) ui = 0;
     if (ui > 5) ui = 5;
-    COLORREF fill = dim ? CLR_PANEL : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
+    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
+    COLORREF fill = dim ? mix_color(CLR_PANEL2, CLR_PANEL, 50) : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
     round_panel(dc, d->rcItem, S(6), fill, dim ? mix_color(CLR_BORDER, CLR_BG, 40) : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
                 d->rcItem.right - S(22), d->rcItem.bottom };
@@ -3079,6 +3073,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_POOL) {
     BOOL hot = A.hover_ctl == ID_POOL;
+    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     /* Draw as a clean inset control inside the toolbar card. */
     COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16) : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
     round_panel(dc, d->rcItem, S(6), fill, (pool_popup || hot) ? CLR_ACCENT : mix_color(CLR_BORDER, CLR_BG, 20));
@@ -3120,6 +3115,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     BOOL active = d->CtlID == ID_HOT_START ? A.hot_start_ok
         : d->CtlID == ID_HOT_STOP ? A.hot_stop_ok
         : d->CtlID == ID_HOT_PAUSE ? A.hot_pause_ok : A.hot_resume_ok;
+    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     COLORREF edge = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : (active ? mix_color(CLR_BORDER, CLR_OK, 35) : CLR_BORDER));
     COLORREF fill = capturing ? CLR_ACCENT_SOFT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
     round_panel(dc, d->rcItem, S(7), fill, edge);
@@ -3138,6 +3134,8 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   BOOL capturing = (A.capture == d->CtlID);
   BOOL hot = A.hover_ctl == (int)d->CtlID;
   BOOL is_clear = (d->CtlID == ID_CLEAR);
+  BOOL on_find = (d->CtlID == ID_FIND_PREV || d->CtlID == ID_FIND_NEXT || d->CtlID == ID_FIND_CLOSE);
+  fill_rect(dc, d->rcItem, on_find ? A.b_panel2 : A.b_panel); /* prevent corner bleed */
   COLORREF fill = capturing ? CLR_ACCENT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
   COLORREF border = capturing ? CLR_ACCENT : (hot ? (is_clear ? mix_color(CLR_BORDER, CLR_DANGER, 35) : CLR_ACCENT) : CLR_BORDER);
   COLORREF fg = capturing ? CLR_DARK : (is_clear && hot ? mix_color(CLR_TEXT, CLR_DANGER, 25) : CLR_TEXT);
@@ -5436,8 +5434,8 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI redesign: rounded cards, unified Message Pool toolbar, cleaner editor highlight, "
-         L"stacked hotkey rows, and a cleaner status bar.";
+  return L"UI polish: removed rounded-control corner bleed, toned down button sizing, "
+         L"cleaned the status bar, and kept message/pool labels consistent.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -7306,6 +7304,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       }
       EndPaint(hwnd, &ps);
       break;
+    }
+    case WM_CTLCOLORBTN: {
+      HDC dc = (HDC)wParam;
+      SetBkMode(dc, TRANSPARENT);
+      SetBkColor(dc, CLR_PANEL);
+      return (LRESULT)A.b_panel;
     }
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
