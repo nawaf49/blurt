@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.26"
+#define APP_VERSION    L"v1.11.27"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2063,53 +2063,52 @@ static void layout(void) {
       A.rc_msg.left + order_w, ry + field_h);
   set_rect(&A.rc_typing, A.rc_order.right + row2_gap, ry,
       A.rc_order.right + row2_gap + type_w, ry + field_h);
-  set_rect(&A.rc_jitter, A.rc_typing.right + row2_gap, ry,
-      A.rc_typing.right + row2_gap + jit_w, ry + field_h);
-  set_rect(&A.rc_shift, A.rc_jitter.right + tail_gap, ry,
-      A.rc_jitter.right + tail_gap + shift_w, ry + field_h);
   MoveWindow(A.btn_order, A.rc_order.left, A.rc_order.top,
       A.rc_order.right - A.rc_order.left, A.rc_order.bottom - A.rc_order.top, TRUE);
   MoveWindow(A.btn_typing, A.rc_typing.left, A.rc_typing.top,
       A.rc_typing.right - A.rc_typing.left, A.rc_typing.bottom - A.rc_typing.top, TRUE);
+
+  int ry2 = ry + field_h + row_gap;
+  int startup_w = text_w(mdc, A.f_sub, L"Start with Windows") + S(28);
+  int tray_w2 = tray_w;
+  /* Row 3: on/off toggles grouped together (Random, Shift+Enter, Focus Lock, Start with Windows, Tray). */
+  set_rect(&A.rc_jitter, A.rc_msg.left, ry2, A.rc_msg.left + jit_w, ry2 + field_h);
+  set_rect(&A.rc_shift, A.rc_jitter.right + gap2, ry2, A.rc_jitter.right + gap2 + shift_w, ry2 + field_h);
+  set_rect(&A.rc_focus, A.rc_shift.right + gap2, ry2,
+      A.rc_shift.right + gap2 + focus_w, ry2 + field_h);
+  set_rect(&A.rc_boot, A.rc_focus.right + gap2, ry2,
+      A.rc_focus.right + gap2 + startup_w, ry2 + field_h);
+  set_rect(&A.rc_tray, A.rc_boot.right + gap2, ry2,
+      A.rc_boot.right + gap2 + tray_w2, ry2 + field_h);
   MoveWindow(A.chk_jitter, A.rc_jitter.left, A.rc_jitter.top,
       A.rc_jitter.right - A.rc_jitter.left, A.rc_jitter.bottom - A.rc_jitter.top, TRUE);
   MoveWindow(A.chk_shift, A.rc_shift.left, A.rc_shift.top,
       A.rc_shift.right - A.rc_shift.left, A.rc_shift.bottom - A.rc_shift.top, TRUE);
-
-  int ry2 = ry + field_h + row_gap;
-  int startup_w = text_w(mdc, A.f_sub, L"Start with Windows") + S(28);
-  int click_w2 = click_w;
-  int avail_opts = A.rc_msg.right - A.rc_msg.left;
-  /* Fit Startup checkbox in the same options row; shrink click button if needed. */
-  int needed = focus_w + row3_sep + click_w2 + row3_sep + startup_w;
-  if (needed > avail_opts) click_w2 = avail_opts - focus_w - row3_sep - row3_sep - startup_w;
-  if (click_w2 < S(90)) click_w2 = S(90);
-  set_rect(&A.rc_focus, A.rc_msg.left, ry2,
-      A.rc_msg.left + focus_w, ry2 + field_h);
-  set_rect(&A.rc_clicks, A.rc_focus.right + row3_sep, ry2,
-      A.rc_focus.right + row3_sep + click_w2, ry2 + field_h);
-  set_rect(&A.rc_boot, A.rc_clicks.right + row3_sep, ry2,
-      ((A.rc_clicks.right + row3_sep + startup_w) < A.rc_msg.right ? (A.rc_clicks.right + row3_sep + startup_w) : A.rc_msg.right), ry2 + field_h);
   MoveWindow(A.chk_focus, A.rc_focus.left, A.rc_focus.top,
       A.rc_focus.right - A.rc_focus.left, A.rc_focus.bottom - A.rc_focus.top, TRUE);
-  MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
-      A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
   MoveWindow(A.chk_startup, A.rc_boot.left, A.rc_boot.top,
       A.rc_boot.right - A.rc_boot.left, A.rc_boot.bottom - A.rc_boot.top, TRUE);
-
-  int ry3 = ry2 + field_h + row_gap;
-  set_rect(&A.rc_tray, A.rc_msg.right - tray_w, ry3,
-      A.rc_msg.right, ry3 + field_h);
   MoveWindow(A.chk_tray, A.rc_tray.left, A.rc_tray.top,
       A.rc_tray.right - A.rc_tray.left, A.rc_tray.bottom - A.rc_tray.top, TRUE);
 
-  set_rect(&A.rc_autostop, A.rc_msg.left, ry3,
-      A.rc_msg.left + auto_w, ry3 + field_h);
+  int ry3 = ry2 + field_h + row_gap;
+  /* Row 4: Click steps + Auto-stop controls, cleanly spaced. */
+  int click_w2 = click_w;
+  int max_click = S(150);
+  if (click_w2 > max_click) click_w2 = max_click;
+  set_rect(&A.rc_clicks, A.rc_msg.left, ry3,
+      A.rc_msg.left + click_w2, ry3 + field_h);
+  MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
+      A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
+
+  int auto_x = A.rc_clicks.right + S(18);
+  set_rect(&A.rc_autostop, auto_x, ry3,
+      auto_x + auto_w, ry3 + field_h);
   int mins_x = A.rc_autostop.right + S(6) + after_w + row4_gap;
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
   set_rect(&A.rc_stop_unit, stop_unit_x, ry3, stop_unit_x + unit_w, ry3 + field_h);
-  int msgs_x = A.rc_stop_unit.right + S(4);
+  int msgs_x = A.rc_stop_unit.right + S(8);
   set_rect(&A.rc_stop_msgs, msgs_x, ry3, msgs_x + stop_val_w, ry3 + field_h);
   MoveWindow(A.chk_autostop, A.rc_autostop.left, A.rc_autostop.top,
       A.rc_autostop.right - A.rc_autostop.left, A.rc_autostop.bottom - A.rc_autostop.top, TRUE);
@@ -2386,10 +2385,23 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
       return 0;
     }
   }
+  if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
+    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    if (A.gutter) InvalidateRect(A.gutter, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return r;
+  }
   if (msg == WM_PAINT) {
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    if (A.running && A.active_line > 0) {
-      int line = A.active_line - 1;
+    {
+      int hl = (A.running && A.active_line > 0) ? A.active_line : 0;
+      if (!A.running) {
+        DWORD sel = (DWORD)SendMessageW(hwnd, EM_GETSEL, 0, 0);
+        int caret = (int)LOWORD(sel);
+        hl = (int)SendMessageW(hwnd, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
+      }
+      if (hl > 0) {
+      int line = hl - 1;
       int idx = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)line, 0);
       if (idx >= 0) {
         LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)idx, 0);
@@ -2432,6 +2444,7 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
           DeleteObject(ab);
           ReleaseDC(hwnd, dc);
         }
+      }
       }
     }
     return r;
@@ -2571,7 +2584,7 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT msgsl = { A.rc_stop_msgs.right + S(8), A.rc_stop_msgs.top,
                  A.rc_tray.left - S(10), A.rc_stop_msgs.bottom };
-  draw_str(dc, L"messages", msgsl, A.f_sub,
+  draw_str(dc, L"Messages", msgsl, A.f_sub,
       A.autostop_on ? CLR_MUTED : CLR_FAINT,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
@@ -2636,10 +2649,16 @@ static void draw_line_numbers(HDC dc, RECT item) {
   int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
   int first = (int)SendMessageW(A.text, EM_GETFIRSTVISIBLELINE, 0, 0);
   RECT fmt;
-  HGDIOBJ of = SelectObject(dc, A.f_mono);
+  HGDIOBJ of = SelectObject(dc, A.f_sub);
   SendMessageW(A.text, EM_GETRECT, 0, (LPARAM)&fmt);
   int bottom = item.top + fmt.bottom;
   if (first < 0) first = 0;
+  int hl_line = (A.running && A.active_line > 0) ? A.active_line : 0;
+  if (!A.running && A.text) {
+    DWORD sel = (DWORD)SendMessageW(A.text, EM_GETSEL, 0, 0);
+    int caret = (int)LOWORD(sel);
+    hl_line = (int)SendMessageW(A.text, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
+  }
   for (int i = 0; first + i < count; i++) {
     int idx = (int)SendMessageW(A.text, EM_LINEINDEX, first + i, 0);
     if (idx < 0) continue;
@@ -2649,8 +2668,8 @@ static void draw_line_numbers(HDC dc, RECT item) {
     if (y >= bottom) break;
     if (y + S(18) <= item.top) continue;
     wchar_t num[32];
-    StringCchPrintfW(num, 32, L"%d.", first + i + 1);
-    BOOL active = A.running && A.active_line == first + i + 1;
+    StringCchPrintfW(num, 32, L"%d", first + i + 1);
+    BOOL active = (hl_line == first + i + 1);
     if (active) {
       RECT bg = { item.left + S(2), y - S(1), item.right, y + S(19) };
       HBRUSH hb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_ACCENT, 18));
@@ -2738,7 +2757,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   if (d->CtlID == ID_CLICKS) {
     BOOL hot = A.hover_ctl == ID_CLICKS;
     /* Paint the card surface first so the rounded corners blend, then draw a
-       soft raised button that lights up on hover and carries a chevron. */
+       soft raised button that lights up on hover. */
     fill_rect(dc, d->rcItem, A.b_panel);
     COLORREF fill = pressed ? mix_color(CLR_ACCENT_SOFT, CLR_BG, 45)
         : (hot ? CLR_ACCENT_SOFT : CLR_PANEL2);
@@ -2757,22 +2776,6 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
       fill_circle(dc, dot, CLR_ACCENT);
       lead = pad_x + S(10);
     }
-    int chevron_w = S(6);
-    RECT tr = { d->rcItem.left + lead, d->rcItem.top,
-                d->rcItem.right - pad_x - chevron_w - S(6), d->rcItem.bottom };
-    draw_str(dc, label, tr, A.f_body,
-        g_click_on || hot ? CLR_TEXT : CLR_MUTED,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-    int cx = d->rcItem.right - pad_x - S(2);
-    HPEN pen = CreatePen(PS_SOLID, S(1),
-        g_click_on || hot ? CLR_TEXT : CLR_MUTED);
-    HGDIOBJ op = SelectObject(dc, pen);
-    MoveToEx(dc, cx - S(2), cy - S(4), NULL);
-    LineTo(dc, cx + S(2), cy);
-    LineTo(dc, cx - S(2), cy + S(4));
-    SelectObject(dc, op);
-    DeleteObject(pen);
     return;
   }
 
@@ -2842,7 +2845,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
                 d->rcItem.right - S(22), d->rcItem.bottom };
     wchar_t stats[80];
     StringCchPrintfW(stats, 80,
-        L"%d characters \x00B7 %d words \x00B7 %d lines",
+        L"%d Characters \x00B7 %d Words \x00B7 %d Lines",
         A.chars, A.words, A.lines);
     int stats_w = text_w(dc, A.f_sub, stats);
     int stats_right = d->rcItem.right - S(24);
@@ -5200,7 +5203,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI cleanup: removed hover tooltips and the bottom status bar, moved Start with Windows into the options row, and matched top card/button borders.";
+  return L"UI polish: clean line numbers and active-line highlight, uncluttered control rows, and consistent capitalized labels.";
 }
 
 static void about_layout(HWND hwnd) {
