@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.24"
+#define APP_VERSION    L"v1.11.25"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -3116,7 +3116,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         : d->CtlID == ID_HOT_STOP ? A.hot_stop_ok
         : d->CtlID == ID_HOT_PAUSE ? A.hot_pause_ok : A.hot_resume_ok;
     fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
-    COLORREF edge = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : (active ? mix_color(CLR_BORDER, CLR_OK, 35) : CLR_BORDER));
+    COLORREF edge = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : CLR_BORDER);
     COLORREF fill = capturing ? CLR_ACCENT_SOFT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
     round_panel(dc, d->rcItem, S(7), fill, edge);
     wchar_t hot_label[96];
@@ -3756,6 +3756,15 @@ static void profiles_load(void) {
   free(data);
 }
 
+#define DEFAULT_POOL_TEXT L"nawaf was here"
+
+static void ensure_default_pool_text(void) {
+  if (!A.text) return;
+  if (GetWindowTextLengthW(A.text) == 0) {
+    SetWindowTextW(A.text, DEFAULT_POOL_TEXT);
+  }
+}
+
 static void pools_save(void) {
   if (pool_loading || g_pool_count <= 0) return;
   pool_sync_current();
@@ -3852,11 +3861,17 @@ static void pools_load(void) {
   if (!loaded || g_pool_count <= 0) {
     config_path(txt, MAX_PATH, L"last.txt");
     wchar_t *legacy = file_read_utf8(txt);
-    pool_add_raw(1, L"1", legacy ? legacy : L"");
+    pool_add_raw(1, L"1", (legacy && legacy[0]) ? legacy : DEFAULT_POOL_TEXT);
     free(legacy);
     g_pool_index = 0;
   } else {
     g_pool_index = clamp_i(g_pool_index, 0, g_pool_count - 1);
+    for (int i = 0; i < g_pool_count; i++) {
+      if (!g_pools[i].text || !g_pools[i].text[0]) {
+        free(g_pools[i].text);
+        g_pools[i].text = _wcsdup(DEFAULT_POOL_TEXT);
+      }
+    }
   }
 
   int max_id = 0;
@@ -3867,8 +3882,9 @@ static void pools_load(void) {
 
   Pool *cur = pool_current();
   pool_loading = TRUE;
-  if (A.text) SetWindowTextW(A.text, cur && cur->text ? cur->text : L"");
+  if (A.text) SetWindowTextW(A.text, cur && cur->text ? cur->text : DEFAULT_POOL_TEXT);
   pool_loading = FALSE;
+  ensure_default_pool_text();
   update_count();
   pool_dirty = FALSE;
   refresh_pool_label();
@@ -3913,8 +3929,9 @@ static void pool_switch(int idx, BOOL announce) {
   g_pool_index = idx;
   Pool *p = pool_current();
   pool_loading = TRUE;
-  if (A.text) SetWindowTextW(A.text, p && p->text ? p->text : L"");
+  if (A.text) SetWindowTextW(A.text, p && p->text && p->text[0] ? p->text : DEFAULT_POOL_TEXT);
   pool_loading = FALSE;
+  ensure_default_pool_text();
   pool_dirty = FALSE;
   update_count();
   InvalidateRect(A.text, NULL, TRUE);
@@ -3936,8 +3953,8 @@ static void pool_create(const wchar_t *name, BOOL make_current) {
   ZeroMemory(p, sizeof(*p));
   p->id = g_next_pool_id++;
   p->p_autostop_unit = 1;
-  p->name = _wcsdup(name && name[0] ? name : L"Pool");
-  p->text = _wcsdup(L"");
+  p->name = _wcsdup(name && name[0] ? name : L"1");
+  p->text = _wcsdup(DEFAULT_POOL_TEXT);
   p->dirty = FALSE;
   if (!p->name || !p->text) {
     free(p->name);
@@ -3990,8 +4007,9 @@ static void pool_delete(int idx) {
   if (was_current) {
     Pool *p = pool_current();
     pool_loading = TRUE;
-    if (A.text) SetWindowTextW(A.text, p && p->text ? p->text : L"");
+    if (A.text) SetWindowTextW(A.text, p && p->text && p->text[0] ? p->text : DEFAULT_POOL_TEXT);
     pool_loading = FALSE;
+    ensure_default_pool_text();
     update_count();
     refresh_pool_label();
     InvalidateRect(A.text, NULL, TRUE);
@@ -4011,7 +4029,7 @@ static void pool_duplicate(int idx) {
   wchar_t name[64];
   pool_default_name(name, 64);
   int newidx = g_pool_count;
-  if (!pool_add_raw(0, name, src->text ? src->text : L"")) {
+  if (!pool_add_raw(0, name, (src->text && src->text[0]) ? src->text : DEFAULT_POOL_TEXT)) {
     set_status(L"Could not duplicate the Message Pool.", TONE_ERROR);
     return;
   }
@@ -5436,8 +5454,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"Text polish: default Message Pool name is 1 (auto-numbered), legacy Main configs map to 1, "
-         L"and Auto-stop uses messages (plural).";
+  return L"UI polish: neutral hotkey button borders and a default Message Pool text so the editor never stays empty.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -7503,16 +7520,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           break;
         }
         case ID_CLEAR:
-          if (GetWindowTextLengthW(A.text) == 0) {
-            set_status(L"Message Pool is already empty.", TONE_MUTED);
-            break;
+          {
+            wchar_t *cur = window_text(A.text);
+            BOOL is_default = cur && wcscmp(cur, DEFAULT_POOL_TEXT) == 0;
+            free(cur);
+            if (is_default) {
+              set_status(L"Message Pool already has the default text.", TONE_MUTED);
+              SetFocus(A.text);
+              break;
+            }
           }
           if (confirm_clear(hwnd)) {
             wchar_t *old = window_text(A.text);
             history_capture();
             if (old) { snapshot_write(L"clear", old); free(old); }
-            SetWindowTextW(A.text, L"");
-            set_status(L"Message Pool cleared. Ctrl+Z restores it.", TONE_MUTED);
+            SetWindowTextW(A.text, DEFAULT_POOL_TEXT);
+            SendMessageW(A.text, EM_SETSEL, (WPARAM)-1, (LPARAM)-1);
+            set_status(L"Message Pool cleared. Default text restored. Ctrl+Z restores it.", TONE_MUTED);
           } else {
             set_status(L"Clear cancelled.", TONE_MUTED);
           }
