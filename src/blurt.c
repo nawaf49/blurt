@@ -512,47 +512,19 @@ static void round_panel_border(HDC dc, RECT r, int radius, COLORREF edge) {
   ss_end(&c);
 }
 
-/* Child EDIT/gutter windows are painted after the parent's WM_PAINT. Redraw
-   ONLY the editor card's outer frame ring afterwards so no child repaint can
-   dim any of the four sides. The lower card needs no late pass. */
+/* Child EDIT/gutter windows are painted after the parent's WM_PAINT. Measured
+   layout puts both children exactly 1px inside A.rc_editor on every side, so
+   neither can erase the frame. Redraw the SAME unclipped border pass used for
+   the toolbar and lower card; the old ring/hole region only risked clipping
+   the top/right stroke. */
 static void paint_editor_border_late(void) {
   if (!A.hwnd || !IsWindow(A.hwnd)) return;
   RECT r = A.rc_editor;
-  /* A.rc_editor.top = A.rc_toolbar.bottom + outer (or find.bottom + outer),
-     and A.rc_editor.right = W - m, exactly like A.rc_card. Widen the ring
-     well past the 1px stroke + its AA fringe so the top/right 1-2px can never
-     be clipped away by the child-exclusion band. */
-  int band = S(8);
-  if (r.right - r.left <= band * 2 || r.bottom - r.top <= band * 2) return;
-
-  RECT inner = r;
-  InflateRect(&inner, -band, -band);
-  HRGN ring = CreateRectRgnIndirect(&r);
-  HRGN hole = ring ? CreateRectRgnIndirect(&inner) : NULL;
-  HDC dc = NULL;
-  int saved = 0;
-  if (ring && hole) {
-    CombineRgn(ring, ring, hole, RGN_DIFF);
-    dc = GetDC(A.hwnd);
-  }
-  if (dc) {
-    saved = SaveDC(dc);
-    SelectClipRgn(dc, ring);
-    /* Same helper/color/radius as the lower card; stroke on all four sides. */
-    round_panel_border(dc, r, S(8), CLR_BORDER);
-    RestoreDC(dc, saved);
-    ReleaseDC(A.hwnd, dc);
-  } else {
-    /* Region or DC failure: never leave a faint frame - draw it unclipped. */
-    HDC fallback = GetDC(A.hwnd);
-    if (fallback) {
-      round_panel_border(fallback, r, S(8), CLR_BORDER);
-      ReleaseDC(A.hwnd, fallback);
-    }
-  }
-  /* Every path after region creation lands here. */
-  if (hole) DeleteObject(hole);
-  if (ring) DeleteObject(ring);
+  if (r.right - r.left <= 0 || r.bottom - r.top <= 0) return;
+  HDC dc = GetDC(A.hwnd);
+  if (!dc) return;
+  round_panel_border(dc, r, S(8), CLR_BORDER);
+  ReleaseDC(A.hwnd, dc);
 }
 
 static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
