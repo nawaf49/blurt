@@ -75,7 +75,7 @@ static const COLORREF CLR_BG      = RGB(18, 20, 24);
 static const COLORREF CLR_PANEL   = RGB(30, 34, 41);
 static const COLORREF CLR_PANEL2  = RGB(38, 43, 52);
 static const COLORREF CLR_EDIT    = RGB(24, 27, 33);
-static const COLORREF CLR_BORDER  = RGB(72, 81, 95);
+static const COLORREF CLR_BORDER  = RGB(82, 93, 112);
 static const COLORREF CLR_TEXT    = RGB(240, 242, 246);
 static const COLORREF CLR_MUTED   = RGB(174, 182, 194);
 static const COLORREF CLR_FAINT   = RGB(126, 135, 149);
@@ -478,6 +478,38 @@ static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
   SelectObject(dc, ob);
   DeleteObject(p);
   DeleteObject(b);
+}
+
+static void round_panel_border(HDC dc, RECT r, int radius, COLORREF edge) {
+  /* Border-only pass: same pen color, stroke width, radius, and AA geometry
+     as round_panel() so card frames render identically. */
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  SsCanvas c;
+  if (!ss_begin(&c, dc, r, 4)) {
+    HPEN p = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ op = SelectObject(dc, p);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(p);
+    return;
+  }
+  int s = c.scale, ww = w * s, hh = h * s;
+  int d = radius * 2 * s;
+  if (d > ww) d = ww;
+  if (d > hh) d = hh;
+  if (d < 1) d = 1;
+  HPEN p = CreatePen(PS_SOLID, s, edge);
+  HGDIOBJ op = SelectObject(c.mem, p);
+  HGDIOBJ ob = SelectObject(c.mem, GetStockObject(NULL_BRUSH));
+  int inset = s / 2;
+  RoundRect(c.mem, inset, inset, ww - inset, hh - inset, d, d);
+  SelectObject(c.mem, ob);
+  SelectObject(c.mem, op);
+  DeleteObject(p);
+  ss_end(&c);
 }
 
 static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
@@ -2395,59 +2427,41 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     InvalidateRect(hwnd, NULL, FALSE);
     return r;
   }
-  if (msg == WM_PAINT) {
+  if (msg == WM_ERASEBKGND) {
+    /* Erase first, then paint the active-line highlight UNDER the text.
+       This avoids double-drawing glyphs (which causes fuzzy/fringed text). */
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    {
-      int hl = (A.running && A.active_line > 0) ? A.active_line : 0;
+    HDC dc = (HDC)wp;
+    if (dc) {
+      int hl_line = (A.running && A.active_line > 0) ? A.active_line : 0;
       if (!A.running) {
         DWORD sel = (DWORD)SendMessageW(hwnd, EM_GETSEL, 0, 0);
         int caret = (int)LOWORD(sel);
-        hl = (int)SendMessageW(hwnd, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
+        hl_line = (int)SendMessageW(hwnd, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
       }
-      if (hl > 0) {
-      int line = hl - 1;
-      int idx = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)line, 0);
-      if (idx >= 0) {
-        LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)idx, 0);
-        if (pos != -1) {
-          RECT fmt;
-          SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fmt);
-          int y = (short)HIWORD(pos);
-          RECT rc; GetClientRect(hwnd, &rc);
-          int lh = S(20);
-          /* Soft blue-tinted full-width highlight bar on the active line. */
-          HDC dc = GetDC(hwnd);
-          RECT hl = { rc.left, y - S(1), rc.right, y + lh };
-          HBRUSH b = CreateSolidBrush(mix_color(CLR_EDIT, CLR_TEXT, 5));
-          FillRect(dc, &hl, b);
-          DeleteObject(b);
-          /* Redraw text for the active line only so it stays readable. */
-          int len = (int)SendMessageW(hwnd, EM_LINELENGTH, (WPARAM)idx, 0);
-          if (len > 0) {
-            int cap = len < 1024 ? len : 1024;
-            wchar_t *buf = (wchar_t *)malloc(((size_t)cap + 1) * sizeof(wchar_t));
-            if (buf) {
-              buf[0] = (wchar_t)(cap + 1);
-              int got = (int)SendMessageW(hwnd, EM_GETLINE, (WPARAM)line, (LPARAM)buf);
-              if (got > cap) got = cap;
-              while (got > 0 && (buf[got - 1] == L'\r' || buf[got - 1] == L'\n')) got--;
-              HFONT f = (HFONT)SendMessageW(hwnd, WM_GETFONT, 0, 0);
-              HGDIOBJ of = SelectObject(dc, f);
-              SetBkMode(dc, TRANSPARENT);
-              SetTextColor(dc, CLR_TEXT);
-              RECT tr = { fmt.left, y, rc.right - S(4), y + lh + S(2) };
-              DrawTextW(dc, buf, got, &tr, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
-              SelectObject(dc, of);
-              free(buf);
-            }
+      if (hl_line > 0) {
+        int line = hl_line - 1;
+        int idx = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)line, 0);
+        if (idx >= 0) {
+          LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)idx, 0);
+          if (pos != -1) {
+            RECT fmt;
+            SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fmt);
+            int y = (short)HIWORD(pos);
+            RECT rc; GetClientRect(hwnd, &rc);
+            int lh = S(20);
+            RECT hlr = { fmt.left - S(2), y - S(1), rc.right - S(2), y + lh };
+            HBRUSH b = CreateSolidBrush(mix_color(CLR_EDIT, CLR_TEXT, 5));
+            FillRect(dc, &hlr, b);
+            DeleteObject(b);
           }
-
-          ReleaseDC(hwnd, dc);
         }
-      }
       }
     }
     return r;
+  }
+  if (msg == WM_PAINT) {
+    return DefSubclassProc(hwnd, msg, wp, lp);
   }
   if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, editor_proc, id);
   return DefSubclassProc(hwnd, msg, wp, lp);
@@ -2476,10 +2490,12 @@ static void paint(HDC dc, RECT client) {
 
   int ver_w = text_w(dc, A.f_sub, APP_VERSION);
   RECT ver = A.rc_header;
-  ver.left = A.rc_header.right - ver_w - S(2);
+  /* Keep a real right margin so the version never clips (e.g. v1.11.30). */
+  ver.left = A.rc_header.right - ver_w - S(8);
+  ver.right = A.rc_header.right - S(2);
   A.rc_version = ver;
   draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
-      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+      DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
   wchar_t state_label[96];
   if (A.running && !A.paused && A.run_pass > 0 && A.run_line_total > 0) {
@@ -2546,11 +2562,12 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 
-  /* Rounded toolbar card (Message Pool + actions). */
-  round_panel(dc, A.rc_toolbar, S(8), CLR_PANEL, CLR_BORDER);
+  /* Rounded toolbar card (Message Pool + actions). Fill now, redraw the
+     exact border pass after child controls so they can't dim the frame. */
+  round_panel(dc, A.rc_toolbar, S(8), CLR_PANEL, CLR_PANEL);
 
   if (A.find_open) {
-    round_panel(dc, A.rc_find, S(8), CLR_PANEL2, CLR_BORDER);
+    round_panel(dc, A.rc_find, S(8), CLR_PANEL2, CLR_PANEL2);
     RECT flabel = { A.rc_find.left + S(10), A.rc_find.top,
                     A.rc_find.left + S(42), A.rc_find.bottom };
     draw_str(dc, L"Find", flabel, A.f_chip, CLR_MUTED,
@@ -2558,13 +2575,13 @@ static void paint(HDC dc, RECT client) {
   }
 
   /* Match the lower control panel card exactly (color, stroke, radius).
-     Keep paused state readable via the text highlight, not a different frame. */
-  round_panel(dc, A.rc_editor, S(8), CLR_EDIT, CLR_BORDER);
+     Fill here; the same border pass is redrawn after children paint. */
+  round_panel(dc, A.rc_editor, S(8), CLR_EDIT, CLR_EDIT);
   /* subtle gutter separator */
   vline(dc, A.rc_gutter.right, A.rc_editor.top + S(8),
         A.rc_editor.bottom - A.rc_editor.top - S(16), mix_color(CLR_BORDER, CLR_BG, 45));
 
-  round_panel(dc, A.rc_card, S(8), CLR_PANEL, CLR_BORDER);
+  round_panel(dc, A.rc_card, S(8), CLR_PANEL, CLR_PANEL);
   if (A.rc_hot.left > A.rc_msg.right) {
     vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + sep,
           A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_BORDER);
@@ -2624,6 +2641,40 @@ static void paint(HDC dc, RECT client) {
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 
+}
+
+/* Exact same border pass as the lower control card (A.rc_card): same pen color,
+   stroke width, corner radius, and drawn after child controls paint so upper
+   frames are not dimmed/clipped by overlapping children. */
+static void paint_card_borders(HDC dc) {
+  /* Exclude child-control rects so their paints don't erase/dim the outer
+     frame stroke, then draw the exact same border as the lower card. */
+  HRGN clip = CreateRectRgn(0, 0, 0, 0);
+  if (GetClipRgn(dc, clip) != 1) {
+    DeleteObject(clip);
+    clip = NULL;
+  }
+  int saved = SaveDC(dc);
+  if (A.btn_pool) { RECT r; GetWindowRect(A.btn_pool, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.btn_import) { RECT r; GetWindowRect(A.btn_import, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.btn_export) { RECT r; GetWindowRect(A.btn_export, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.btn_paste) { RECT r; GetWindowRect(A.btn_paste, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.btn_copy) { RECT r; GetWindowRect(A.btn_copy, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.btn_clear) { RECT r; GetWindowRect(A.btn_clear, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.text) { RECT r; GetWindowRect(A.text, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.gutter) { RECT r; GetWindowRect(A.gutter, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.find_edit && A.find_open) { RECT r; GetWindowRect(A.find_edit, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.find_prev && A.find_open) { RECT r; GetWindowRect(A.find_prev, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.find_next && A.find_open) { RECT r; GetWindowRect(A.find_next, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+  if (A.find_close && A.find_open) { RECT r; GetWindowRect(A.find_close, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
+
+  round_panel_border(dc, A.rc_toolbar, S(8), CLR_BORDER);
+  if (A.find_open) round_panel_border(dc, A.rc_find, S(8), CLR_BORDER);
+  round_panel_border(dc, A.rc_editor, S(8), CLR_BORDER);
+  round_panel_border(dc, A.rc_card, S(8), CLR_BORDER);
+
+  RestoreDC(dc, saved);
+  if (clip) { SelectClipRgn(dc, clip); DeleteObject(clip); }
 }
 
 static BOOL line_is_blank(int line, int idx) {
@@ -7051,6 +7102,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       RECT prc;
       GetClientRect(hwnd, &prc);
       paint(pdc, prc);
+      paint_card_borders(pdc);
       return 0;
     }
     case WM_PAINT: {
@@ -7069,6 +7121,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         SelectObject(mem, old);
         DeleteObject(bmp);
         DeleteDC(mem);
+        /* Repaint card borders on the live DC after child controls have drawn,
+           so top/editor/lower frames use the exact same final pass as A.rc_card. */
+        paint_card_borders(dc);
       }
       EndPaint(hwnd, &ps);
       break;
