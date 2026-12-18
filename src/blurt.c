@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.28"
+#define APP_VERSION    L"v1.11.29"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1639,8 +1639,14 @@ static void clamp_window_to_work_area(HWND hwnd) {
   RECT wa, r;
   work_area(&wa);
   GetWindowRect(hwnd, &r);
-  int w = clamp_i(r.right - r.left, S(460), wa.right - wa.left);
-  int h = clamp_i(r.bottom - r.top, S(440), wa.bottom - wa.top);
+  /* Keep the same minimums as WM_GETMINMAXINFO so the layout never has to
+     arrange controls in a window too small to hold them. */
+  int max_w = wa.right - wa.left, max_h = wa.bottom - wa.top;
+  int min_w = S(720), min_h = S(520);
+  if (min_w > max_w) min_w = max_w;
+  if (min_h > max_h) min_h = max_h;
+  int w = clamp_i(r.right - r.left, min_w, max_w);
+  int h = clamp_i(r.bottom - r.top, min_h, max_h);
   int x = clamp_i(r.left, wa.left, wa.right - w);
   int y = clamp_i(r.top, wa.top, wa.bottom - h);
   SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1649,8 +1655,12 @@ static void clamp_window_to_work_area(HWND hwnd) {
 static void center_window(HWND hwnd) {
   RECT wa;
   work_area(&wa);
-  int w = clamp_i(S(780), S(460), wa.right - wa.left);
-  int h = clamp_i(S(700), S(440), wa.bottom - wa.top);
+  int max_w = wa.right - wa.left, max_h = wa.bottom - wa.top;
+  int min_w = S(720), min_h = S(520);
+  if (min_w > max_w) min_w = max_w;
+  if (min_h > max_h) min_h = max_h;
+  int w = clamp_i(S(780), min_w, max_w);
+  int h = clamp_i(S(700), min_h, max_h);
   int x = wa.left + (wa.right - wa.left - w) / 2;
   int y = wa.top + (wa.bottom - wa.top - h) / 2;
   SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1822,26 +1832,12 @@ static void layout(void) {
   RECT rc;
   GetClientRect(A.hwnd, &rc);
   int W = rc.right, H = rc.bottom;
-  /* The RUN card needs a minimum of room to stay legible and to keep clear of
-     the editor, so never lay out an undersized client area. */
-  if (A.hwnd) {
-    RECT wa, wr0;
-    work_area(&wa);
-    GetWindowRect(A.hwnd, &wr0);
-    int frame_w = (wr0.right - wr0.left) - W;
-    int frame_h = (wr0.bottom - wr0.top) - H;
-    int min_w = S(720), min_h = S(520);
-    int max_w = (wa.right - wa.left) - frame_w;
-    int max_h = (wa.bottom - wa.top) - frame_h;
-    if (min_w > max_w) min_w = max_w;
-    if (min_h > max_h) min_h = max_h;
-    if (W < min_w || H < min_h) {
-      SetWindowPos(A.hwnd, NULL, 0, 0,
-          frame_w + (W < min_w ? min_w : W),
-          frame_h + (H < min_h ? min_h : H),
-          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-      return;
-    }
+  /* Use the window's live DPI for every scaled value so the layout follows
+     the monitor the window is actually on. WM_GETMINMAXINFO already enforces
+     the minimum size; resizing from here would recurse through WM_SIZE. */
+  {
+    UINT d = GetDpiForWindow(A.hwnd);
+    if (d) A.dpi = (int)d;
   }
   /* At the very minimum height the dense (compact) arrangement is the only one
      that fits an editor plus the RUN card without overlap. */
@@ -1891,8 +1887,7 @@ static void layout(void) {
 
   int gutter_w = A.compact ? S(38) : S(46);
   int text_y = A.rc_toolbar.bottom + outer;
-    int status_y = H - m - 0;
-  int prog_y = status_y; /* progress strip is flush/hidden */
+  int prog_y = H - m; /* progress strip is flush/hidden */
   int bottom_gap = A.compact ? S(4) : S(6);
 
   int find_h = A.compact ? S(26) : S(30);
@@ -1926,6 +1921,8 @@ static void layout(void) {
   int auto_w = text_w(mdc, A.f_body, L"Auto-stop") + S(28);
   int after_w = text_w(mdc, A.f_sub, L"After") + S(4);
   int msgs_w = text_w(mdc, A.f_sub, L"Messages") + S(4);
+  /* "Resume" is the longest hotkey label; measure in the font that draws it. */
+  int hot_label_w = text_w(mdc, A.f_body, L"Resume") + S(16);
   ReleaseDC(A.hwnd, mdc);
   int gap2 = S(6);
   int stop_val_w = A.compact ? S(34) : S(38);
@@ -1937,15 +1934,27 @@ static void layout(void) {
       row4_gap + unit_w + S(8) + stop_val_w + S(8) + msgs_w;
   /* Row 4 includes the Click steps button - do not clip it on the right. */
   int row4_w = click_w + S(18) + autostop_w;
-  int run_w = A.compact ? S(250) : S(300);
-  int run_needed = field_w + second_offset + field_w + unit_gap + unit_w;
-  if (run_w < run_needed) run_w = run_needed;
-  if (run_w < row2_w) run_w = row2_w;
-  if (run_w < toggle_row_w) run_w = toggle_row_w;
-  if (run_w < row4_w) run_w = row4_w;
-  int hot_gap = A.compact ? S(8) : S(10);
-  int hot_btn_min = A.compact ? S(38) : S(44);
-  int min_hot_w = hot_btn_min * 4 + hot_gap * 3;
+  /* Minimum width every control needs, measured in the fonts we draw with. */
+  int min_left_w = field_w + second_offset + field_w + unit_gap + unit_w;
+  if (min_left_w < row2_w) min_left_w = row2_w;
+  if (min_left_w < toggle_row_w) min_left_w = toggle_row_w;
+  if (min_left_w < row4_w) min_left_w = row4_w;
+  /* The hotkey side needs only its labels plus a usable keycap. */
+  int min_right_w = hot_label_w + S(12) + (A.compact ? S(70) : S(90));
+  int avail = W - 2 * m - 2 * pad - gap;
+  BOOL side_by_side = avail >= min_left_w + min_right_w;
+  int run_w;
+  if (side_by_side) {
+    /* Absorb up to 60% of the slack so the panel adapts to any window width
+       instead of sitting at a fixed size. */
+    int slack = avail - min_left_w - min_right_w;
+    run_w = min_left_w + slack * 3 / 5;
+    int cap = min_left_w + S(120);
+    if (run_w > cap) run_w = cap;
+  } else {
+    run_w = avail;
+  }
+  if (run_w < min_left_w) run_w = min_left_w;
   int hint_h = A.compact ? S(16) : S(18);
   int hint_gap = A.compact ? S(8) : S(10);
   int field_gap = A.compact ? S(10) : S(12);
@@ -1955,8 +1964,6 @@ static void layout(void) {
   int group_h = run_top + label_h + field_gap +
       field_h + row_gap + field_h + row_gap + field_h + row_gap +
       field_h + S(14);
-  int avail = W - 2 * m - 2 * pad - gap;
-  BOOL side_by_side = avail >= run_w + min_hot_w;
   int card_h = pad * 2 + (side_by_side ? group_h : group_h * 2 + gap);
   int card_y = prog_y - bottom_gap - card_h;
   int text_h = card_y - outer - text_y;
@@ -2026,6 +2033,7 @@ static void layout(void) {
     }
   }
 
+  int panel_w = A.rc_msg.right - A.rc_msg.left;
   int chk_w = text_w(mdc, A.f_body, L"Infinite") + S(34);
   if (chk_w < (A.compact ? S(74) : S(86))) chk_w = A.compact ? S(74) : S(86);
   int fy = A.rc_msg.top + run_top + label_h + field_gap;
@@ -2050,7 +2058,7 @@ static void layout(void) {
 
   int ry = fy + field_h + row_gap;
   /* Row 2 holds only the two dropdowns; distribute slack with a sane cap. */
-  int row2_spare = run_w - (order_w + type_w);
+  int row2_spare = panel_w - (order_w + type_w);
   int row2_gap = gap2;
   if (row2_spare > gap2) row2_gap = row2_spare / 2;
   if (row2_gap > gap2 + S(28)) row2_gap = gap2 + S(28);
@@ -2065,15 +2073,20 @@ static void layout(void) {
 
   int ry2 = ry + field_h + row_gap;
   int tray_w2 = tray_w;
-  /* Row 3: on/off toggles grouped together (Random, Shift+Enter, Focus Lock, Start with Windows, Tray). */
+  /* Row 3: on/off toggles grouped together. Spread the slack evenly so the
+     row adapts to the panel width without ever colliding. */
+  int toggle_gap = gap2;
+  if (panel_w > toggle_row_w) toggle_gap = gap2 + (panel_w - toggle_row_w) / 8;
+  if (toggle_gap > S(18)) toggle_gap = S(18);
   set_rect(&A.rc_jitter, A.rc_msg.left, ry2, A.rc_msg.left + jit_w, ry2 + field_h);
-  set_rect(&A.rc_shift, A.rc_jitter.right + gap2, ry2, A.rc_jitter.right + gap2 + shift_w, ry2 + field_h);
-  set_rect(&A.rc_focus, A.rc_shift.right + gap2, ry2,
-      A.rc_shift.right + gap2 + focus_w, ry2 + field_h);
-  set_rect(&A.rc_boot, A.rc_focus.right + gap2, ry2,
-      A.rc_focus.right + gap2 + startup_w, ry2 + field_h);
-  set_rect(&A.rc_tray, A.rc_boot.right + gap2, ry2,
-      A.rc_boot.right + gap2 + tray_w2, ry2 + field_h);
+  set_rect(&A.rc_shift, A.rc_jitter.right + toggle_gap, ry2,
+      A.rc_jitter.right + toggle_gap + shift_w, ry2 + field_h);
+  set_rect(&A.rc_focus, A.rc_shift.right + toggle_gap, ry2,
+      A.rc_shift.right + toggle_gap + focus_w, ry2 + field_h);
+  set_rect(&A.rc_boot, A.rc_focus.right + toggle_gap, ry2,
+      A.rc_focus.right + toggle_gap + startup_w, ry2 + field_h);
+  set_rect(&A.rc_tray, A.rc_boot.right + toggle_gap, ry2,
+      A.rc_boot.right + toggle_gap + tray_w2, ry2 + field_h);
   MoveWindow(A.chk_jitter, A.rc_jitter.left, A.rc_jitter.top,
       A.rc_jitter.right - A.rc_jitter.left, A.rc_jitter.bottom - A.rc_jitter.top, TRUE);
   MoveWindow(A.chk_shift, A.rc_shift.left, A.rc_shift.top,
@@ -2127,9 +2140,6 @@ static void layout(void) {
   set_rect(&A.rc_hot_group, A.rc_hot.left, hot_block_top, A.rc_hot.right, hot_block_top);
   SetRectEmpty(&A.rc_hot_labels);
   SetRectEmpty(&A.rc_hot_hint);
-  HDC hdc_hot = GetDC(A.hwnd);
-  int hot_label_w = text_w(hdc_hot, A.f_body, L"Resume") + S(16);
-  ReleaseDC(A.hwnd, hdc_hot);
   int keycap_left = A.rc_hot.left + hot_label_w + S(12);
   int keycap_right = A.rc_hot.right;
   int hy = hot_block_top;
@@ -5199,7 +5209,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI fixes: no clipped labels, no empty button, full auto-stop row, and correct Line/Lines pluralization.";
+  return L"UI scaling: DPI/client-driven layout that keeps labels and controls from clipping across resolutions and scaling.";
 }
 
 static void about_layout(HWND hwnd) {
