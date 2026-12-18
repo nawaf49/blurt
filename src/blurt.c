@@ -500,21 +500,6 @@ static void round_panel_border(HDC dc, RECT r, int radius, COLORREF edge) {
   DeleteObject(p);
 }
 
-/* Child EDIT/gutter windows are painted after the parent's WM_PAINT. Measured
-   layout puts both children exactly 1px inside A.rc_editor on every side, so
-   neither can erase the frame. Redraw the SAME unclipped border pass used for
-   the toolbar and lower card; the old ring/hole region only risked clipping
-   the top/right stroke. */
-static void paint_editor_border_late(void) {
-  if (!A.hwnd || !IsWindow(A.hwnd)) return;
-  RECT r = A.rc_editor;
-  if (r.right - r.left <= 0 || r.bottom - r.top <= 0) return;
-  HDC dc = GetDC(A.hwnd);
-  if (!dc) return;
-  round_panel_border(dc, r, S(8), CLR_BORDER);
-  ReleaseDC(A.hwnd, dc);
-}
-
 static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
     COLORREF edge) {
   int w = r.right - r.left, h = r.bottom - r.top;
@@ -1701,19 +1686,6 @@ static void center_window(HWND hwnd) {
   SetWindowPos(hwnd, NULL, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-/* Gutter is a STATIC owner-draw child; repaint the editor frame ring after it
-   too, so its client paint cannot dim the left/top/bottom card stroke. */
-static LRESULT CALLBACK gutter_paint_proc(HWND hwnd, UINT msg, WPARAM wp,
-    LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
-  if (msg == WM_PAINT || msg == WM_NCPAINT) {
-    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    paint_editor_border_late();
-    return r;
-  }
-  if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, gutter_paint_proc, id);
-  return DefSubclassProc(hwnd, msg, wp, lp);
-}
-
 /* ---------- controls ---------- */
 static void create_controls(HWND hwnd) {
   HINSTANCE inst = GetModuleHandleW(NULL);
@@ -1729,11 +1701,10 @@ static void create_controls(HWND hwnd) {
   A.gutter = CreateWindowExW(0, L"STATIC", NULL,
       WS_CHILD | WS_VISIBLE | SS_OWNERDRAW,
       0, 0, 10, 10, hwnd, (HMENU)ID_GUTTER, inst, NULL);
-  SetWindowSubclass(A.gutter, gutter_paint_proc, ID_GUTTER, 0);
-
-  /* Neither child paints a non-client frame: A.rc_editor's round_panel_border
-     pass is the only visible frame. Keep these bits cleared defensively so no
-     WS_BORDER / WS_EX_CLIENTEDGE edge can overdraw the card stroke. */
+  /* The parent draws the only visible editor frame in its buffered WM_PAINT.
+     Children are inset inside A.rc_editor and the parent uses
+     WS_CLIPCHILDREN, so no child client or non-client paint can reach it.
+     Keep these bits cleared so no WS_BORDER / WS_EX_CLIENTEDGE edge appears. */
   SetWindowLongW(A.text, GWL_STYLE,
       GetWindowLongW(A.text, GWL_STYLE) & ~WS_BORDER);
   SetWindowLongW(A.text, GWL_EXSTYLE,
@@ -2489,12 +2460,6 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     }
     return r;
   }
-  if (msg == WM_PAINT || msg == WM_NCPAINT) {
-    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    /* Child/client AND scrollbar frame paint have settled: restore the frame. */
-    paint_editor_border_late();
-    return r;
-  }
   if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, editor_proc, id);
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
@@ -2594,8 +2559,8 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 
-  /* Rounded toolbar card (Message Pool + actions). Fill now, redraw the
-     exact border pass after child controls so they can't dim the frame. */
+  /* Rounded toolbar card (Message Pool + actions). Its frame is drawn by
+     the single shared border pass in the parent's buffered paint. */
   round_panel(dc, A.rc_toolbar, S(8), CLR_PANEL, CLR_PANEL);
 
   if (A.find_open) {
@@ -2606,8 +2571,8 @@ static void paint(HDC dc, RECT client) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  /* Match the lower control panel card exactly (color, stroke, radius).
-     Fill here; the same border pass is redrawn after children paint. */
+  /* Match the lower control panel card exactly (color and radius). The
+     shared border pass draws both frames in the same buffered paint. */
   round_panel(dc, A.rc_editor, S(8), CLR_EDIT, CLR_EDIT);
   /* subtle gutter separator */
   vline(dc, A.rc_gutter.right, A.rc_editor.top + S(8),
@@ -2675,41 +2640,15 @@ static void paint(HDC dc, RECT client) {
 
 }
 
-/* Exact same border pass as the lower control card (A.rc_card): same pen color,
-   stroke width, corner radius, and drawn after child controls paint so upper
-   frames are not dimmed/clipped by overlapping children. */
+/* All card frames are drawn once, inside the parent's buffered WM_PAINT,
+   through this same RoundRect/pen routine. A.text and A.gutter are inset
+   inside A.rc_editor and the parent uses WS_CLIPCHILDREN, so child paints
+   cannot reach the outer stroke and no late per-child redraw is needed. */
 static void paint_card_borders(HDC dc) {
-  /* Exclude child-control rects so their paints don't erase/dim the outer
-     frame stroke, then draw the exact same border as the lower card. */
-  HRGN clip = CreateRectRgn(0, 0, 0, 0);
-  if (GetClipRgn(dc, clip) != 1) {
-    DeleteObject(clip);
-    clip = NULL;
-  }
-  int saved = SaveDC(dc);
-  if (A.btn_pool) { RECT r; GetWindowRect(A.btn_pool, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.btn_import) { RECT r; GetWindowRect(A.btn_import, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.btn_export) { RECT r; GetWindowRect(A.btn_export, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.btn_paste) { RECT r; GetWindowRect(A.btn_paste, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.btn_copy) { RECT r; GetWindowRect(A.btn_copy, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.btn_clear) { RECT r; GetWindowRect(A.btn_clear, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  /* Editor children sit only 1px inside A.rc_editor. Shrink their exclusion
-     rects by S(2) so the 1px frame stroke is never clipped away; the lower
-     card gets the identical stroke. */
-  if (A.text) { RECT r; GetWindowRect(A.text, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); if (r.right - r.left > S(6) && r.bottom - r.top > S(6)) InflateRect(&r, -S(2), -S(2)); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.gutter) { RECT r; GetWindowRect(A.gutter, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); if (r.right - r.left > S(6) && r.bottom - r.top > S(6)) InflateRect(&r, -S(2), -S(2)); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.find_edit && A.find_open) { RECT r; GetWindowRect(A.find_edit, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.find_prev && A.find_open) { RECT r; GetWindowRect(A.find_prev, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.find_next && A.find_open) { RECT r; GetWindowRect(A.find_next, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-  if (A.find_close && A.find_open) { RECT r; GetWindowRect(A.find_close, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
-
   round_panel_border(dc, A.rc_toolbar, S(8), CLR_BORDER);
   if (A.find_open) round_panel_border(dc, A.rc_find, S(8), CLR_BORDER);
   round_panel_border(dc, A.rc_editor, S(8), CLR_BORDER);
   round_panel_border(dc, A.rc_card, S(8), CLR_BORDER);
-
-  RestoreDC(dc, saved);
-  if (clip) { SelectClipRgn(dc, clip); DeleteObject(clip); }
 }
 
 static BOOL line_is_blank(int line, int idx) {
@@ -7150,15 +7089,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
         HGDIOBJ old = SelectObject(mem, bmp);
         paint(mem, rc);
+        /* One buffered pass draws all three card frames with the same
+           RoundRect/pen routine; children are inset and WS_CLIPCHILDREN
+           keeps their paints off the stroke. */
+        paint_card_borders(mem);
         BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
             ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
             mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
         SelectObject(mem, old);
         DeleteObject(bmp);
         DeleteDC(mem);
-        /* Repaint card borders on the live DC after child controls have drawn,
-           so top/editor/lower frames use the exact same final pass as A.rc_card. */
-        paint_card_borders(dc);
       }
       EndPaint(hwnd, &ps);
       break;
