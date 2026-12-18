@@ -517,29 +517,42 @@ static void round_panel_border(HDC dc, RECT r, int radius, COLORREF edge) {
    dim any of the four sides. The lower card needs no late pass. */
 static void paint_editor_border_late(void) {
   if (!A.hwnd || !IsWindow(A.hwnd)) return;
-  RECT inner = A.rc_editor;
-  int band = S(3);
-  if (inner.right - inner.left <= band * 2 ||
-      inner.bottom - inner.top <= band * 2) return;
+  RECT r = A.rc_editor;
+  /* A.rc_editor.top = A.rc_toolbar.bottom + outer (or find.bottom + outer),
+     and A.rc_editor.right = W - m, exactly like A.rc_card. Widen the ring
+     well past the 1px stroke + its AA fringe so the top/right 1-2px can never
+     be clipped away by the child-exclusion band. */
+  int band = S(8);
+  if (r.right - r.left <= band * 2 || r.bottom - r.top <= band * 2) return;
+
+  RECT inner = r;
   InflateRect(&inner, -band, -band);
-  HRGN ring = CreateRectRgnIndirect(&A.rc_editor);
-  HRGN hole = CreateRectRgnIndirect(&inner);
-  if (!ring || !hole) {
-    if (ring) DeleteObject(ring);
-    if (hole) DeleteObject(hole);
-    return;
+  HRGN ring = CreateRectRgnIndirect(&r);
+  HRGN hole = ring ? CreateRectRgnIndirect(&inner) : NULL;
+  HDC dc = NULL;
+  int saved = 0;
+  if (ring && hole) {
+    CombineRgn(ring, ring, hole, RGN_DIFF);
+    dc = GetDC(A.hwnd);
   }
-  CombineRgn(ring, ring, hole, RGN_DIFF);
-  HDC dc = GetDC(A.hwnd);
   if (dc) {
-    int saved = SaveDC(dc);
+    saved = SaveDC(dc);
     SelectClipRgn(dc, ring);
-    round_panel_border(dc, A.rc_editor, S(8), CLR_BORDER);
+    /* Same helper/color/radius as the lower card; stroke on all four sides. */
+    round_panel_border(dc, r, S(8), CLR_BORDER);
     RestoreDC(dc, saved);
     ReleaseDC(A.hwnd, dc);
+  } else {
+    /* Region or DC failure: never leave a faint frame - draw it unclipped. */
+    HDC fallback = GetDC(A.hwnd);
+    if (fallback) {
+      round_panel_border(fallback, r, S(8), CLR_BORDER);
+      ReleaseDC(A.hwnd, fallback);
+    }
   }
-  DeleteObject(hole);
-  DeleteObject(ring);
+  /* Every path after region creation lands here. */
+  if (hole) DeleteObject(hole);
+  if (ring) DeleteObject(ring);
 }
 
 static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
