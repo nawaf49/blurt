@@ -481,35 +481,23 @@ static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
 }
 
 static void round_panel_border(HDC dc, RECT r, int radius, COLORREF edge) {
-  /* Border-only pass: same pen color, stroke width, radius, and AA geometry
-     as round_panel() so card frames render identically. */
+  /* Border-only pass. Draw directly on the live DC with a 1px INSIDEFRAME
+     pen: no offscreen copy, no 4x inset, no HALFTONE downsample. This gives
+     every card frame the exact same solid 1px stroke on all four sides,
+     independent of whatever child/gutter/scrollbar pixels are underneath. */
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w <= 0 || h <= 0) return;
-  SsCanvas c;
-  if (!ss_begin(&c, dc, r, 4)) {
-    HPEN p = CreatePen(PS_SOLID, 1, edge);
-    HGDIOBJ op = SelectObject(dc, p);
-    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    DeleteObject(p);
-    return;
-  }
-  int s = c.scale, ww = w * s, hh = h * s;
-  int d = radius * 2 * s;
-  if (d > ww) d = ww;
-  if (d > hh) d = hh;
+  int d = radius * 2;
+  if (d > w) d = w;
+  if (d > h) d = h;
   if (d < 1) d = 1;
-  HPEN p = CreatePen(PS_SOLID, s, edge);
-  HGDIOBJ op = SelectObject(c.mem, p);
-  HGDIOBJ ob = SelectObject(c.mem, GetStockObject(NULL_BRUSH));
-  int inset = s / 2;
-  RoundRect(c.mem, inset, inset, ww - inset, hh - inset, d, d);
-  SelectObject(c.mem, ob);
-  SelectObject(c.mem, op);
+  HPEN p = CreatePen(PS_INSIDEFRAME, 1, edge);
+  HGDIOBJ op = SelectObject(dc, p);
+  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
+  SelectObject(dc, ob);
+  SelectObject(dc, op);
   DeleteObject(p);
-  ss_end(&c);
 }
 
 /* Child EDIT/gutter windows are painted after the parent's WM_PAINT. Measured
@@ -1717,7 +1705,7 @@ static void center_window(HWND hwnd) {
    too, so its client paint cannot dim the left/top/bottom card stroke. */
 static LRESULT CALLBACK gutter_paint_proc(HWND hwnd, UINT msg, WPARAM wp,
     LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
-  if (msg == WM_PAINT) {
+  if (msg == WM_PAINT || msg == WM_NCPAINT) {
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
     paint_editor_border_late();
     return r;
@@ -2501,9 +2489,9 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     }
     return r;
   }
-  if (msg == WM_PAINT) {
+  if (msg == WM_PAINT || msg == WM_NCPAINT) {
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    /* Child paint has now settled: restore the full editor frame ring. */
+    /* Child/client AND scrollbar frame paint have settled: restore the frame. */
     paint_editor_border_late();
     return r;
   }
@@ -2706,8 +2694,8 @@ static void paint_card_borders(HDC dc) {
   if (A.btn_copy) { RECT r; GetWindowRect(A.btn_copy, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
   if (A.btn_clear) { RECT r; GetWindowRect(A.btn_clear, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
   /* Editor children sit only 1px inside A.rc_editor. Shrink their exclusion
-     rects by S(2) so the supersampled frame band (including its antialiased
-     fringe) is never clipped away; the lower card gets the identical stroke. */
+     rects by S(2) so the 1px frame stroke is never clipped away; the lower
+     card gets the identical stroke. */
   if (A.text) { RECT r; GetWindowRect(A.text, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); if (r.right - r.left > S(6) && r.bottom - r.top > S(6)) InflateRect(&r, -S(2), -S(2)); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
   if (A.gutter) { RECT r; GetWindowRect(A.gutter, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); if (r.right - r.left > S(6) && r.bottom - r.top > S(6)) InflateRect(&r, -S(2), -S(2)); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
   if (A.find_edit && A.find_open) { RECT r; GetWindowRect(A.find_edit, &r); MapWindowPoints(NULL, A.hwnd, (POINT *)&r, 2); ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom); }
