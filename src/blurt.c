@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.29"
+#define APP_VERSION    L"v1.11.30"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2418,7 +2418,7 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
           /* Soft blue-tinted full-width highlight bar on the active line. */
           HDC dc = GetDC(hwnd);
           RECT hl = { rc.left, y - S(1), rc.right, y + lh };
-          HBRUSH b = CreateSolidBrush(mix_color(CLR_EDIT, CLR_ACCENT, 14));
+          HBRUSH b = CreateSolidBrush(mix_color(CLR_EDIT, CLR_TEXT, 5));
           FillRect(dc, &hl, b);
           DeleteObject(b);
           /* Redraw text for the active line only so it stays readable. */
@@ -2441,11 +2441,7 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
               free(buf);
             }
           }
-          /* left accent strip */
-          RECT acc = { rc.left, y - S(1), rc.left + S(3), y + lh };
-          HBRUSH ab = CreateSolidBrush(CLR_ACCENT);
-          FillRect(dc, &acc, ab);
-          DeleteObject(ab);
+
           ReleaseDC(hwnd, dc);
         }
       }
@@ -2561,11 +2557,12 @@ static void paint(HDC dc, RECT client) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  COLORREF editor_edge = A.paused ? CLR_WARN : CLR_BORDER;
-  round_panel(dc, A.rc_editor, S(8), CLR_EDIT, editor_edge);
+  /* Match the lower control panel card exactly (color, stroke, radius).
+     Keep paused state readable via the text highlight, not a different frame. */
+  round_panel(dc, A.rc_editor, S(8), CLR_EDIT, CLR_BORDER);
   /* subtle gutter separator */
   vline(dc, A.rc_gutter.right, A.rc_editor.top + S(8),
-        A.rc_editor.bottom - A.rc_editor.top - S(16), mix_color(CLR_BORDER, CLR_BG, 55));
+        A.rc_editor.bottom - A.rc_editor.top - S(16), mix_color(CLR_BORDER, CLR_BG, 45));
 
   round_panel(dc, A.rc_card, S(8), CLR_PANEL, CLR_BORDER);
   if (A.rc_hot.left > A.rc_msg.right) {
@@ -2673,15 +2670,14 @@ static void draw_line_numbers(HDC dc, RECT item) {
     BOOL active = (hl_line == first + i + 1);
     if (active) {
       RECT bg = { item.left + S(2), y - S(1), item.right, y + S(19) };
-      HBRUSH hb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_ACCENT, 18));
+      HBRUSH hb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_TEXT, 6));
       fill_rect(dc, bg, hb);
       DeleteObject(hb);
-      RECT bar = { item.right - S(3), y - S(1), item.right, y + S(19) };
-      fill_rect(dc, bar, A.b_accent);
+
     }
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono,
-        active ? CLR_TEXT : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
+        active ? CLR_MUTED : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   SelectObject(dc, of);
@@ -5209,7 +5205,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI scaling: DPI/client-driven layout that keeps labels and controls from clipping across resolutions and scaling.";
+  return L"UI polish: editor border matches panel, removed double caret bar, and softened active-line highlight.";
 }
 
 static void about_layout(HWND hwnd) {
