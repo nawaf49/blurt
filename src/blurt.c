@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.36"
+#define APP_VERSION    L"v1.11.37"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2473,12 +2473,8 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             RECT fmt;
             SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fmt);
             int y = (short)HIWORD(pos);
-            RECT rc; GetClientRect(hwnd, &rc);
-            int lh = S(20);
-            RECT hlr = { fmt.left - S(2), y - S(1), rc.right - S(2), y + lh };
-            HBRUSH b = CreateSolidBrush(mix_color(CLR_PANEL, CLR_TEXT, 3));
-            FillRect(dc, &hlr, b);
-            DeleteObject(b);
+            /* Active-line highlight disabled: keep exact card fill (no band). */
+            (void)fmt; (void)y;
           }
         }
       }
@@ -2597,12 +2593,11 @@ static void paint(HDC dc, RECT client) {
   }
 
   fill_card(dc, A.rc_editor, S(8), CLR_PANEL);
-  /* Subtle gutter separator, inset to stay inside the rounded corners. */
+  /* Gutter separator inset to stay inside rounded corners (matches card divider inset). */
   {
-    int cap = S(10);
+    int cap = S(12);
     vline(dc, A.rc_gutter.right, A.rc_editor.top + cap,
-          A.rc_editor.bottom - A.rc_editor.top - cap * 2,
-          mix_color(CLR_BORDER, CLR_PANEL, 55));
+          A.rc_editor.bottom - A.rc_editor.top - cap * 2, CLR_BORDER);
   }
 
   fill_card(dc, A.rc_card, S(8), CLR_PANEL);
@@ -2723,11 +2718,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
     StringCchPrintfW(num, 32, L"%d", first + i + 1);
     BOOL active = (hl_line == first + i + 1);
     if (active) {
-      RECT bg = { item.left + S(2), y - S(1), item.right, y + S(19) };
-      HBRUSH hb = CreateSolidBrush(mix_color(CLR_PANEL, CLR_TEXT, 3));
-      fill_rect(dc, bg, hb);
-      DeleteObject(hb);
-
+      /* Active-line highlight disabled: keep exact card fill. */
     }
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono,
