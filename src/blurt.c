@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.41"
+#define APP_VERSION    L"v1.11.42"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1716,7 +1716,7 @@ static void create_controls(HWND hwnd) {
   DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW;
 
   A.text = CreateWindowExW(0, L"EDIT", NULL,
-      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_AUTOHSCROLL |
+      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE |
       ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL,
       0, 0, 10, 10, hwnd, (HMENU)ID_TEXT, inst, NULL);
   SendMessageW(A.text, EM_SETLIMITTEXT, 0x7FFFFFFE, 0);
@@ -7239,6 +7239,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           layout();
           if (A.gutter_w != old_gw) InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
         }
+        /* No ES_AUTOHSCROLL: wrapped text should never ghost-scroll off-screen. */
+        SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
         break;
       }
       if (id == ID_TEXT && code == EN_VSCROLL) { update_scroll(); break; }
