@@ -1,4 +1,4 @@
-/* Blurt - instant auto-typer for Windows. Win32 only, no runtime deps. */
+﻿/* Blurt - instant auto-typer for Windows. Win32 only, no runtime deps. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.30"
+#define APP_VERSION    L"v1.11.31"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -480,24 +480,23 @@ static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
   DeleteObject(b);
 }
 
-static void round_panel_border(HDC dc, RECT r, int radius, COLORREF edge) {
-  /* Border-only pass. Draw directly on the live DC with a 1px INSIDEFRAME
-     pen: no offscreen copy, no 4x inset, no HALFTONE downsample. This gives
-     every card frame the exact same solid 1px stroke on all four sides,
-     independent of whatever child/gutter/scrollbar pixels are underneath. */
+static void draw_card_border(HDC dc, RECT r, int radius, COLORREF edge) {
+  /* One identical 1px stroke for every card frame. Drawn in the parent's
+     buffered paint after fills; children are inset and WS_CLIPCHILDREN keeps
+     them off the frame. Plain PS_SOLID + RoundRect = same geometry for all. */
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w <= 0 || h <= 0) return;
   int d = radius * 2;
   if (d > w) d = w;
   if (d > h) d = h;
   if (d < 1) d = 1;
-  HPEN p = CreatePen(PS_INSIDEFRAME, 1, edge);
-  HGDIOBJ op = SelectObject(dc, p);
-  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  HPEN pen = CreatePen(PS_SOLID, 1, edge);
+  HGDIOBJ old_pen = SelectObject(dc, pen);
+  HGDIOBJ old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
   RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
-  SelectObject(dc, ob);
-  SelectObject(dc, op);
-  DeleteObject(p);
+  SelectObject(dc, old_brush);
+  SelectObject(dc, old_pen);
+  DeleteObject(pen);
 }
 
 static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
@@ -2587,6 +2586,12 @@ static void paint(HDC dc, RECT client) {
           A.rc_card.right - A.rc_card.left - sep * 2, CLR_BORDER);
   }
 
+  /* Draw all outer card borders after fills, with one identical stroke. */
+  draw_card_border(dc, A.rc_toolbar, S(8), CLR_BORDER);
+  if (A.find_open) draw_card_border(dc, A.rc_find, S(8), CLR_BORDER);
+  draw_card_border(dc, A.rc_editor, S(8), CLR_BORDER);
+  draw_card_border(dc, A.rc_card, S(8), CLR_BORDER);
+
   int label_y = A.rc_loops.top - label_draw_h - S(2);
   if (label_y < A.rc_msg.top) label_y = A.rc_msg.top;
   RECT after = { A.rc_autostop.right + S(8), A.rc_stop_mins.top,
@@ -2640,16 +2645,6 @@ static void paint(HDC dc, RECT client) {
 
 }
 
-/* All card frames are drawn once, inside the parent's buffered WM_PAINT,
-   through this same RoundRect/pen routine. A.text and A.gutter are inset
-   inside A.rc_editor and the parent uses WS_CLIPCHILDREN, so child paints
-   cannot reach the outer stroke and no late per-child redraw is needed. */
-static void paint_card_borders(HDC dc) {
-  round_panel_border(dc, A.rc_toolbar, S(8), CLR_BORDER);
-  if (A.find_open) round_panel_border(dc, A.rc_find, S(8), CLR_BORDER);
-  round_panel_border(dc, A.rc_editor, S(8), CLR_BORDER);
-  round_panel_border(dc, A.rc_card, S(8), CLR_BORDER);
-}
 
 static BOOL line_is_blank(int line, int idx) {
   int len = (int)SendMessageW(A.text, EM_LINELENGTH, (WPARAM)idx, 0);
@@ -7076,7 +7071,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       RECT prc;
       GetClientRect(hwnd, &prc);
       paint(pdc, prc);
-      paint_card_borders(pdc);
       return 0;
     }
     case WM_PAINT: {
@@ -7089,10 +7083,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
         HGDIOBJ old = SelectObject(mem, bmp);
         paint(mem, rc);
-        /* One buffered pass draws all three card frames with the same
-           RoundRect/pen routine; children are inset and WS_CLIPCHILDREN
-           keeps their paints off the stroke. */
-        paint_card_borders(mem);
         BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
             ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
             mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
