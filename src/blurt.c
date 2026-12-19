@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.38"
+#define APP_VERSION    L"v1.11.39"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2453,7 +2453,7 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return r;
   }
   if (msg == WM_ERASEBKGND) {
-    /* Erase first, then paint the active-line highlight UNDER the text.
+    /* Erase first, then paint a very subtle active-line tint UNDER text.
        This avoids double-drawing glyphs (which causes fuzzy/fringed text). */
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
     HDC dc = (HDC)wp;
@@ -2473,8 +2473,15 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             RECT fmt;
             SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fmt);
             int y = (short)HIWORD(pos);
-            /* Active-line highlight disabled: keep exact card fill (no band). */
-            (void)fmt; (void)y;
+            BOOL focused = (GetFocus() == hwnd);
+            if (focused) {
+              RECT rc; GetClientRect(hwnd, &rc);
+              RECT hlr = { fmt.left - S(2), y - S(1), rc.right - S(2), y + S(20) };
+              /* ~3-4 RGB steps over card fill; no hard grey rectangle. */
+              HBRUSH b = CreateSolidBrush(RGB(33, 37, 45));
+              FillRect(dc, &hlr, b);
+              DeleteObject(b);
+            }
           }
         }
       }
@@ -2714,6 +2721,15 @@ static void draw_line_numbers(HDC dc, RECT item) {
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d", first + i + 1);
     BOOL active = (hl_line == first + i + 1);
+    if (active) {
+      BOOL focused = (GetFocus() == A.text) || A.running;
+      /* Crisp 2px accent indicator bar; dimmer when unfocused. */
+      COLORREF bar = focused ? CLR_ACCENT : mix_color(CLR_ACCENT, CLR_PANEL, 45);
+      RECT br = { item.left + S(2), y - S(1), item.left + S(2) + S(2), y + S(19) };
+      HBRUSH bb = CreateSolidBrush(bar);
+      fill_rect(dc, br, bb);
+      DeleteObject(bb);
+    }
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono,
         active ? CLR_ACCENT : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
