@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.31"
+#define APP_VERSION    L"v1.11.32"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -480,10 +480,29 @@ static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
   DeleteObject(b);
 }
 
+/* Plain GDI fill for large card surfaces. No supersampling/HALFTONE, so it
+   cannot blur or overwrite the 1px border band drawn after it. */
+static void fill_card(HDC dc, RECT r, int radius, COLORREF fill) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  int d = radius * 2;
+  if (d > w) d = w;
+  if (d > h) d = h;
+  if (d < 1) d = 1;
+  HBRUSH b = CreateSolidBrush(fill);
+  HPEN p = CreatePen(PS_SOLID, 1, fill);
+  HGDIOBJ ob = SelectObject(dc, b);
+  HGDIOBJ op = SelectObject(dc, p);
+  RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
+  SelectObject(dc, op);
+  SelectObject(dc, ob);
+  DeleteObject(p);
+  DeleteObject(b);
+}
+
 static void draw_card_border(HDC dc, RECT r, int radius, COLORREF edge) {
-  /* One identical 1px stroke for every card frame. Drawn in the parent's
-     buffered paint after fills; children are inset and WS_CLIPCHILDREN keeps
-     them off the frame. Plain PS_SOLID + RoundRect = same geometry for all. */
+  /* One identical 1px stroke for every card frame. Same COLORREF, pen width,
+     radius, and no InflateRect adjustment; only the RECT differs. */
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w <= 0 || h <= 0) return;
   int d = radius * 2;
@@ -2558,26 +2577,24 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 
-  /* Rounded toolbar card (Message Pool + actions). Its frame is drawn by
-     the single shared border pass in the parent's buffered paint. */
-  round_panel(dc, A.rc_toolbar, S(8), CLR_PANEL, CLR_PANEL);
+  /* Card fills first (plain GDI, no SS/HALFTONE) so they cannot blur the
+     1px border band. All three borders are drawn after fills, same call. */
+  fill_card(dc, A.rc_toolbar, S(8), CLR_PANEL);
 
   if (A.find_open) {
-    round_panel(dc, A.rc_find, S(8), CLR_PANEL2, CLR_PANEL2);
+    fill_card(dc, A.rc_find, S(8), CLR_PANEL2);
     RECT flabel = { A.rc_find.left + S(10), A.rc_find.top,
                     A.rc_find.left + S(42), A.rc_find.bottom };
     draw_str(dc, L"Find", flabel, A.f_chip, CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  /* Match the lower control panel card exactly (color and radius). The
-     shared border pass draws both frames in the same buffered paint. */
-  round_panel(dc, A.rc_editor, S(8), CLR_EDIT, CLR_EDIT);
+  fill_card(dc, A.rc_editor, S(8), CLR_EDIT);
   /* subtle gutter separator */
   vline(dc, A.rc_gutter.right, A.rc_editor.top + S(8),
         A.rc_editor.bottom - A.rc_editor.top - S(16), mix_color(CLR_BORDER, CLR_BG, 45));
 
-  round_panel(dc, A.rc_card, S(8), CLR_PANEL, CLR_PANEL);
+  fill_card(dc, A.rc_card, S(8), CLR_PANEL);
   if (A.rc_hot.left > A.rc_msg.right) {
     vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + sep,
           A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_BORDER);
@@ -2585,12 +2602,6 @@ static void paint(HDC dc, RECT client) {
     hline(dc, A.rc_card.left + sep, (A.rc_msg.bottom + A.rc_hot.top) / 2,
           A.rc_card.right - A.rc_card.left - sep * 2, CLR_BORDER);
   }
-
-  /* Draw all outer card borders after fills, with one identical stroke. */
-  draw_card_border(dc, A.rc_toolbar, S(8), CLR_BORDER);
-  if (A.find_open) draw_card_border(dc, A.rc_find, S(8), CLR_BORDER);
-  draw_card_border(dc, A.rc_editor, S(8), CLR_BORDER);
-  draw_card_border(dc, A.rc_card, S(8), CLR_BORDER);
 
   int label_y = A.rc_loops.top - label_draw_h - S(2);
   if (label_y < A.rc_msg.top) label_y = A.rc_msg.top;
@@ -2642,7 +2653,18 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-
+  /* Last-writer: draw all outer card borders at the very end of paint(),
+     after fills and interior content. Same COLORREF/pen/radius/geometry.
+     A.text/A.gutter are inset 1px inside A.rc_editor and WS_CLIPCHILDREN
+     keeps child WM_PAINT/WM_CTLCOLOREDIT/scrollbar/DefWindowProc off it. */
+  {
+    const COLORREF stroke = CLR_BORDER;
+    const int radius = S(8);
+    draw_card_border(dc, A.rc_toolbar, radius, stroke);
+    if (A.find_open) draw_card_border(dc, A.rc_find, radius, stroke);
+    draw_card_border(dc, A.rc_editor, radius, stroke);
+    draw_card_border(dc, A.rc_card, radius, stroke);
+  }
 }
 
 
