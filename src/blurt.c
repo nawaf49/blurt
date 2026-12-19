@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.37"
+#define APP_VERSION    L"v1.11.38"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2593,12 +2593,9 @@ static void paint(HDC dc, RECT client) {
   }
 
   fill_card(dc, A.rc_editor, S(8), CLR_PANEL);
-  /* Gutter separator inset to stay inside rounded corners (matches card divider inset). */
-  {
-    int cap = S(12);
-    vline(dc, A.rc_gutter.right, A.rc_editor.top + cap,
-          A.rc_editor.bottom - A.rc_editor.top - cap * 2, CLR_BORDER);
-  }
+  /* Gutter separator: runs cleanly from top to bottom inner edge of editor. */
+  vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
+        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_BORDER);
 
   fill_card(dc, A.rc_card, S(8), CLR_PANEL);
   if (A.rc_hot.left > A.rc_msg.right) {
@@ -2717,12 +2714,9 @@ static void draw_line_numbers(HDC dc, RECT item) {
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d", first + i + 1);
     BOOL active = (hl_line == first + i + 1);
-    if (active) {
-      /* Active-line highlight disabled: keep exact card fill. */
-    }
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono,
-        active ? CLR_MUTED : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
+        active ? CLR_ACCENT : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   SelectObject(dc, of);
