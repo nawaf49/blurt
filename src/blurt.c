@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.39"
+#define APP_VERSION    L"v1.11.40"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2453,40 +2453,8 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     return r;
   }
   if (msg == WM_ERASEBKGND) {
-    /* Erase first, then paint a very subtle active-line tint UNDER text.
-       This avoids double-drawing glyphs (which causes fuzzy/fringed text). */
-    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    HDC dc = (HDC)wp;
-    if (dc) {
-      int hl_line = (A.running && A.active_line > 0) ? A.active_line : 0;
-      if (!A.running) {
-        DWORD sel = (DWORD)SendMessageW(hwnd, EM_GETSEL, 0, 0);
-        int caret = (int)LOWORD(sel);
-        hl_line = (int)SendMessageW(hwnd, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
-      }
-      if (hl_line > 0) {
-        int line = hl_line - 1;
-        int idx = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)line, 0);
-        if (idx >= 0) {
-          LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)idx, 0);
-          if (pos != -1) {
-            RECT fmt;
-            SendMessageW(hwnd, EM_GETRECT, 0, (LPARAM)&fmt);
-            int y = (short)HIWORD(pos);
-            BOOL focused = (GetFocus() == hwnd);
-            if (focused) {
-              RECT rc; GetClientRect(hwnd, &rc);
-              RECT hlr = { fmt.left - S(2), y - S(1), rc.right - S(2), y + S(20) };
-              /* ~3-4 RGB steps over card fill; no hard grey rectangle. */
-              HBRUSH b = CreateSolidBrush(RGB(33, 37, 45));
-              FillRect(dc, &hlr, b);
-              DeleteObject(b);
-            }
-          }
-        }
-      }
-    }
-    return r;
+    /* Erase only; no active-line text-row tint (keeps the card fill clean). */
+    return DefSubclassProc(hwnd, msg, wp, lp);
   }
   if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, editor_proc, id);
   return DefSubclassProc(hwnd, msg, wp, lp);
@@ -2721,16 +2689,28 @@ static void draw_line_numbers(HDC dc, RECT item) {
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d", first + i + 1);
     BOOL active = (hl_line == first + i + 1);
+    RECT r = { item.left, y, item.right - S(5), y + S(18) };
     if (active) {
       BOOL focused = (GetFocus() == A.text) || A.running;
-      /* Crisp 2px accent indicator bar; dimmer when unfocused. */
+      /* Crisp 2px accent indicator bar, centered on the number glyph box; dimmer when unfocused. */
       COLORREF bar = focused ? CLR_ACCENT : mix_color(CLR_ACCENT, CLR_PANEL, 45);
-      RECT br = { item.left + S(2), y - S(1), item.left + S(2) + S(2), y + S(19) };
+      HGDIOBJ ofm = SelectObject(dc, A.f_mono);
+      SIZE sz = {0, 0};
+      GetTextExtentPoint32W(dc, num, lstrlenW(num), &sz);
+      SelectObject(dc, ofm);
+      int gh = sz.cy > 0 ? sz.cy : S(14);
+      int gy = y + ((S(18) - gh) / 2);
+      RECT br = { item.left + S(2), gy, item.left + S(2) + S(2), gy + gh };
       HBRUSH bb = CreateSolidBrush(bar);
-      fill_rect(dc, br, bb);
+      HPEN bp = CreatePen(PS_SOLID, 1, bar);
+      HGDIOBJ ob = SelectObject(dc, bb);
+      HGDIOBJ op = SelectObject(dc, bp);
+      RoundRect(dc, br.left, br.top, br.right, br.bottom, S(2), S(2));
+      SelectObject(dc, op);
+      SelectObject(dc, ob);
+      DeleteObject(bp);
       DeleteObject(bb);
     }
-    RECT r = { item.left, y, item.right - S(5), y + S(18) };
     draw_str(dc, num, r, A.f_mono,
         active ? CLR_ACCENT : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
