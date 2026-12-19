@@ -25,7 +25,7 @@
 #include <math.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.32"
+#define APP_VERSION    L"v1.11.33"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2022,8 +2022,9 @@ static void layout(void) {
   int editor_right = W - m;
   int editor_bottom = text_y + text_h;
   set_rect(&A.rc_editor, m, text_y, editor_right, editor_bottom);
-  set_rect(&A.rc_gutter, m + 1, text_y + 1, m + gutter_w, editor_bottom - 1);
-  set_rect(&A.rc_text, m + gutter_w + 1, text_y + 1, editor_right - 1, editor_bottom - 1);
+  /* Keep children >=2px inside the frame so they never touch the border seam. */
+  set_rect(&A.rc_gutter, m + 2, text_y + 2, m + gutter_w, editor_bottom - 2);
+  set_rect(&A.rc_text, m + gutter_w + 1, text_y + 2, editor_right - 2, editor_bottom - 2);
   MoveWindow(A.gutter, A.rc_gutter.left, A.rc_gutter.top,
       A.rc_gutter.right - A.rc_gutter.left, A.rc_gutter.bottom - A.rc_gutter.top, TRUE);
   MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
@@ -2655,15 +2656,16 @@ static void paint(HDC dc, RECT client) {
 
   /* Last-writer: draw all outer card borders at the very end of paint(),
      after fills and interior content. Same COLORREF/pen/radius/geometry.
-     A.text/A.gutter are inset 1px inside A.rc_editor and WS_CLIPCHILDREN
+     A.text/A.gutter are inset >=2px inside A.rc_editor and WS_CLIPCHILDREN
      keeps child WM_PAINT/WM_CTLCOLOREDIT/scrollbar/DefWindowProc off it. */
   {
     const COLORREF stroke = CLR_BORDER;
     const int radius = S(8);
     draw_card_border(dc, A.rc_toolbar, radius, stroke);
     if (A.find_open) draw_card_border(dc, A.rc_find, radius, stroke);
-    draw_card_border(dc, A.rc_editor, radius, stroke);
+    /* Exact same call as the lower card border. */
     draw_card_border(dc, A.rc_card, radius, stroke);
+    draw_card_border(dc, A.rc_editor, radius, stroke);
   }
 }
 
