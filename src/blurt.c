@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.35"
+#define APP_VERSION    L"v1.11.36"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -2476,7 +2476,7 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             RECT rc; GetClientRect(hwnd, &rc);
             int lh = S(20);
             RECT hlr = { fmt.left - S(2), y - S(1), rc.right - S(2), y + lh };
-            HBRUSH b = CreateSolidBrush(mix_color(CLR_EDIT, CLR_TEXT, 5));
+            HBRUSH b = CreateSolidBrush(mix_color(CLR_PANEL, CLR_TEXT, 3));
             FillRect(dc, &hlr, b);
             DeleteObject(b);
           }
@@ -2596,10 +2596,14 @@ static void paint(HDC dc, RECT client) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  fill_card(dc, A.rc_editor, S(8), CLR_EDIT);
-  /* subtle gutter separator */
-  vline(dc, A.rc_gutter.right, A.rc_editor.top + S(8),
-        A.rc_editor.bottom - A.rc_editor.top - S(16), mix_color(CLR_BORDER, CLR_BG, 45));
+  fill_card(dc, A.rc_editor, S(8), CLR_PANEL);
+  /* Subtle gutter separator, inset to stay inside the rounded corners. */
+  {
+    int cap = S(10);
+    vline(dc, A.rc_gutter.right, A.rc_editor.top + cap,
+          A.rc_editor.bottom - A.rc_editor.top - cap * 2,
+          mix_color(CLR_BORDER, CLR_PANEL, 55));
+  }
 
   fill_card(dc, A.rc_card, S(8), CLR_PANEL);
   if (A.rc_hot.left > A.rc_msg.right) {
@@ -2720,7 +2724,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
     BOOL active = (hl_line == first + i + 1);
     if (active) {
       RECT bg = { item.left + S(2), y - S(1), item.right, y + S(19) };
-      HBRUSH hb = CreateSolidBrush(mix_color(CLR_PANEL, CLR_TEXT, 6));
+      HBRUSH hb = CreateSolidBrush(mix_color(CLR_PANEL, CLR_TEXT, 3));
       fill_rect(dc, bg, hb);
       DeleteObject(hb);
 
