@@ -23,9 +23,10 @@
 #include <wctype.h>
 #include <string.h>
 #include <math.h>
+#include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.33"
+#define APP_VERSION    L"v1.11.35"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -258,6 +259,7 @@ static HWND g_tray_prev;
 static BOOL g_tray_start;
 
 static void maybe_apply_update(void);
+static BOOL same_file_sha256(const wchar_t *a, const wchar_t *b);
 static BOOL request_update_check(void);
 static void pool_touch(void);
 static void pools_save(void);
@@ -6797,6 +6799,15 @@ static DWORD WINAPI update_thread(LPVOID param) {
       WriteFile(f, exe, exe_size, &written, NULL);
       CloseHandle(f);
       if (written == exe_size) {
+        wchar_t cur[MAX_PATH];
+        /* Never loop: only apply when the downloaded binary is actually different. */
+        if (GetModuleFileNameW(NULL, cur, MAX_PATH) && same_file_sha256(cur, dest)) {
+          DeleteFileW(dest);
+          free(exe);
+          if (manual) PostMessageW(A.hwnd, WM_APP_UP2DATE, 0, 0);
+          wait_ms = 60000;
+          continue;
+        }
         free(A.update_path);
         A.update_path = _wcsdup(dest);
         A.update_ready = TRUE;
@@ -6807,7 +6818,7 @@ static DWORD WINAPI update_thread(LPVOID param) {
         while (A.update_ready) {
           if (WaitForSingleObject(A.update_stop, 1000) == WAIT_OBJECT_0) return 0;
         }
-        wait_ms = 15000;
+        wait_ms = 60000;
         continue;
       }
     }
@@ -6823,6 +6834,46 @@ static void discard_update(void) {
   free(A.update_path);
   A.update_path = NULL;
   A.update_ready = FALSE;
+}
+
+static BOOL file_sha256(const wchar_t *path, wchar_t out[65]) {
+  static const wchar_t hex[] = L"0123456789abcdef";
+  HCRYPTPROV prov = 0;
+  HCRYPTHASH hash = 0;
+  HANDLE f = INVALID_HANDLE_VALUE;
+  BYTE buf[8192], digest[32];
+  DWORD got = 0, dlen = 32;
+  BOOL ok = FALSE;
+  out[0] = 0;
+  f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (f == INVALID_HANDLE_VALUE) return FALSE;
+  if (!CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
+    goto done;
+  if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash))
+    goto done;
+  while (ReadFile(f, buf, sizeof(buf), &got, NULL) && got > 0) {
+    if (!CryptHashData(hash, buf, got, 0)) goto done;
+  }
+  if (!CryptGetHashParam(hash, HP_HASHVAL, digest, &dlen, 0) || dlen != 32)
+    goto done;
+  for (DWORD i = 0; i < 32; i++) {
+    out[i * 2] = hex[(digest[i] >> 4) & 0xF];
+    out[i * 2 + 1] = hex[digest[i] & 0xF];
+  }
+  out[64] = 0;
+  ok = TRUE;
+done:
+  if (hash) CryptDestroyHash(hash);
+  if (prov) CryptReleaseContext(prov, 0);
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  return ok;
+}
+
+static BOOL same_file_sha256(const wchar_t *a, const wchar_t *b) {
+  wchar_t ha[65], hb[65];
+  if (!file_sha256(a, ha) || !file_sha256(b, hb)) return FALSE;
+  return _wcsicmp(ha, hb) == 0;
 }
 
 static BOOL cleanup_update_files(void) {
@@ -6846,6 +6897,17 @@ static void maybe_apply_update(void) {
 
   if (!A.update_ready || A.running || !A.update_path) return;
   if (!GetModuleFileNameW(NULL, exe_path, MAX_PATH)) return;
+
+  /* Safety: never relaunch over an identical binary (prevents update loops). */
+  if (same_file_sha256(exe_path, A.update_path)) {
+    discard_update();
+    A.update_state = 2;
+    A.update_checking = FALSE;
+    last_update_poll = GetTickCount64();
+    about_invalidate();
+    return;
+  }
+
   StringCchCopyW(dir, MAX_PATH, exe_path);
   slash = wcsrchr(dir, L'\\');
   if (slash) *slash = 0;
@@ -6898,8 +6960,12 @@ static void maybe_apply_update(void) {
       dir[0] ? dir : NULL, &si, &pi)) {
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    PostMessageW(A.hwnd, WM_CLOSE, 0, 0);
+  } else {
+    /* Relaunch failed; keep running this copy. */
+    app_mutex = CreateMutexW(NULL, TRUE, L"Local\\Blurt-SingleInstance");
+    set_status(L"Update installed, but restart failed. Please reopen Blurt.", TONE_WARN);
   }
-  PostMessageW(A.hwnd, WM_CLOSE, 0, 0);
 }
 
 /* ---------- hotkey capture ---------- */
