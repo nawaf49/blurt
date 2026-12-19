@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.40"
+#define APP_VERSION    L"v1.11.41"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -155,8 +155,9 @@ typedef struct {
   BOOL hist_suspend;
   BOOL autostop_hit, quitting, tray_added;
   int run_pass, run_line_no, run_line_total, run_loops, active_line;
-  volatile int run_sent;
-  LONG session_msgs;
+  volatile LONG64 run_sent;
+  LONG64 session_msgs;
+  int gutter_w;
   ULONGLONG session_active_ms, active_start;
   BOOL run_infinite;
   HANDLE thread, stop, resume;
@@ -1287,7 +1288,7 @@ static DWORD WINAPI typing_thread(LPVOID param) {
       typed += line_len;
       percent = total > 0 ? (int)((long long)typed * 100 / total) : 0;
       post_progress(percent, typed, &last_prog);
-      InterlockedIncrement((LONG *)&A.run_sent);
+      InterlockedIncrement64(&A.run_sent);
 
       BOOL last_of_run = !r->infinite && passes >= r->loops &&
                          slot + 1 >= line_count;
@@ -1386,12 +1387,15 @@ static void session_duration_text(ULONGLONG ms, wchar_t *buf, int cch) {
 }
 
 static void session_stats_text(wchar_t *buf, int cch) {
-  LONG msgs = A.session_msgs + A.run_sent;
+  LONG64 msgs = A.session_msgs + InterlockedCompareExchange64(&A.run_sent, 0, 0);
+  if (msgs < 0) msgs = 0;
   wchar_t dur[32];
+  wchar_t num[32];
+  fmt_int((long long)msgs, num, 32);
   session_duration_text(session_active_now(), dur, 32);
   StringCchPrintfW(buf, cch,
-      L"This session\n%ld message%s sent \x00B7 %s active\nCounts reset when Blurt restarts.",
-      msgs, msgs == 1 ? L"" : L"s", dur);
+      L"This session\n%s message%s sent \x00B7 %s active\nCounts reset when Blurt restarts.",
+      num, msgs == 1 ? L"" : L"s", dur);
 }
 
 static BOOL is_checked(HWND h) {
@@ -1937,7 +1941,29 @@ static void layout(void) {
   MoveWindow(A.btn_pool, A.rc_pool.left, A.rc_pool.top,
       A.rc_pool.right - A.rc_pool.left, A.rc_pool.bottom - A.rc_pool.top, TRUE);
 
-  int gutter_w = A.compact ? S(38) : S(46);
+  HDC mdc = GetDC(A.hwnd);
+  int line_count = 1;
+  if (A.text) {
+    line_count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
+    if (line_count < 1) line_count = 1;
+  }
+  {
+    int digits = 1;
+    int t = line_count;
+    while (t >= 10 && digits < 10) { digits++; t /= 10; }
+    if (digits < 2) digits = 2;
+    if (digits > 6) digits = 6; /* cap: comfortable for 5 digits, no hijack on extremes */
+    wchar_t sample[16];
+    for (int i = 0; i < digits && i < 15; i++) sample[i] = L'8';
+    sample[digits] = 0;
+    int gutter_w = text_w(mdc, A.f_mono ? A.f_mono : A.f_body, sample) + S(20);
+    int min_gw = A.compact ? S(38) : S(46);
+    int max_gw = A.compact ? S(72) : S(92);
+    if (gutter_w < min_gw) gutter_w = min_gw;
+    if (gutter_w > max_gw) gutter_w = max_gw;
+    A.gutter_w = gutter_w;
+  }
+  int gutter_w = A.gutter_w;
   int text_y = A.rc_toolbar.bottom + outer;
   int prog_y = H - m; /* progress strip is flush/hidden */
   int bottom_gap = A.compact ? S(4) : S(6);
@@ -1958,7 +1984,6 @@ static void layout(void) {
   int unit_w = A.compact ? S(76) : S(86);
   int second_offset = A.compact ? S(74) : S(96);
   int unit_gap = A.compact ? S(14) : S(18);
-  HDC mdc = GetDC(A.hwnd);
   int order_w = text_w(mdc, A.f_body, A.compact ? L"Seq" : L"Sequential") + S(42);
   int type_w = text_w(mdc, A.f_body, L"Keystrokes");
   int type_w2 = text_w(mdc, A.f_body, L"Clipboard");
@@ -2539,11 +2564,12 @@ static void paint(HDC dc, RECT client) {
     pill_ink = mix_color(CLR_TEXT, violet, 30);
     pill_dot = violet;
   } else {
-    pill_fill = mix_color(CLR_PANEL, CLR_TEXT, 5);
+    /* Idle: match card styling (panel fill/border). */
+    pill_fill = CLR_PANEL;
     pill_ink = mix_color(CLR_TEXT, CLR_MUTED, 35);
     pill_dot = mix_color(CLR_MUTED, CLR_TEXT, 25);
   }
-  round_panel(dc, badge, pill_h / 2, pill_fill, pill_fill);
+  round_panel(dc, badge, pill_h / 2, pill_fill, CLR_BORDER);
   int dot_cy = (badge.top + badge.bottom) / 2;
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
@@ -6464,7 +6490,7 @@ static void start_typing(void) {
   A.finite = !run->infinite;
   A.click_active = run->clicks_on && run->click_count > 0;
   A.typed = 0;
-  A.run_sent = 0;
+  InterlockedExchange64(&A.run_sent, 0);
   A.run_pass = 0;
   A.run_line_no = 0;
   A.run_line_total = msg_lines;
@@ -6507,8 +6533,13 @@ static void finish_run(int passes, int status) {
   A.paused = FALSE;
   A.click_active = FALSE;
   session_active_commit();
-  InterlockedExchangeAdd(&A.session_msgs, A.run_sent);
-  A.run_sent = 0;
+  {
+    LONG64 sent = InterlockedExchange64(&A.run_sent, 0);
+    if (sent > 0) {
+      if (A.session_msgs > 9223372036854775807LL - sent) A.session_msgs = 9223372036854775807LL;
+      else A.session_msgs += sent;
+    }
+  }
   A.active_line = 0;
   A.run_line_no = 0;
   A.focus_paused = FALSE;
@@ -7203,6 +7234,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       if (id == ID_TEXT && code == EN_CHANGE) {
         update_count();
         history_schedule();
+        {
+          int old_gw = A.gutter_w;
+          layout();
+          if (A.gutter_w != old_gw) InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+        }
         break;
       }
       if (id == ID_TEXT && code == EN_VSCROLL) { update_scroll(); break; }
