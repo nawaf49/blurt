@@ -2022,9 +2022,13 @@ static void layout(void) {
   int editor_right = W - m;
   int editor_bottom = text_y + text_h;
   set_rect(&A.rc_editor, m, text_y, editor_right, editor_bottom);
-  /* Keep children >=2px inside the frame so they never touch the border seam. */
-  set_rect(&A.rc_gutter, m + 2, text_y + 2, m + gutter_w, editor_bottom - 2);
-  set_rect(&A.rc_text, m + gutter_w + 1, text_y + 2, editor_right - 2, editor_bottom - 2);
+  /* Keep children >=2px inside the frame so they never touch border/corners. */
+  {
+    int inset = S(3);
+    if (inset < 2) inset = 2;
+    set_rect(&A.rc_gutter, m + inset, text_y + inset, m + gutter_w, editor_bottom - inset);
+    set_rect(&A.rc_text, m + gutter_w + 1, text_y + inset, editor_right - inset, editor_bottom - inset);
+  }
   MoveWindow(A.gutter, A.rc_gutter.left, A.rc_gutter.top,
       A.rc_gutter.right - A.rc_gutter.left, A.rc_gutter.bottom - A.rc_gutter.top, TRUE);
   MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
@@ -2714,7 +2718,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
     BOOL active = (hl_line == first + i + 1);
     if (active) {
       RECT bg = { item.left + S(2), y - S(1), item.right, y + S(19) };
-      HBRUSH hb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_TEXT, 6));
+      HBRUSH hb = CreateSolidBrush(mix_color(CLR_PANEL, CLR_TEXT, 6));
       fill_rect(dc, bg, hb);
       DeleteObject(hb);
 
@@ -2759,9 +2763,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_GUTTER) {
-    HBRUSH gb = CreateSolidBrush(mix_color(CLR_EDIT, CLR_BG, 45));
-    fill_rect(dc, d->rcItem, gb);
-    DeleteObject(gb);
+    fill_rect(dc, d->rcItem, A.b_panel);
     draw_line_numbers(dc, d->rcItem);
     return;
   }
@@ -7132,10 +7134,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       BOOL numeric = ctl == A.edit_loops || ctl == A.edit_seconds ||
           ctl == A.edit_stop_mins || ctl == A.edit_stop_msgs;
       BOOL input = editor || numeric;
-      /* Keep all inputs readable; numeric inputs must always match Loops/Delay. */
+      /* Keep all inputs readable; numeric inputs must always match Loops/Delay.
+         Editor/gutter use the same panel surface as the card interiors. */
       SetTextColor(dc, (numeric || enabled) ? CLR_TEXT : CLR_FAINT);
-      SetBkColor(dc, input ? CLR_EDIT : CLR_BG);
-      return (LRESULT)(input ? A.b_edit : A.b_bg);
+      if (ctl == A.text) { SetBkColor(dc, CLR_PANEL); return (LRESULT)A.b_panel; }
+      if (ctl == A.find_edit) { SetBkColor(dc, CLR_PANEL2); return (LRESULT)A.b_panel2; }
+      if (ctl == A.gutter) { SetBkColor(dc, CLR_PANEL); return (LRESULT)A.b_panel; }
+      SetBkColor(dc, numeric ? CLR_EDIT : CLR_BG);
+      return (LRESULT)(numeric ? A.b_edit : A.b_bg);
     }
     case WM_DRAWITEM:
       draw_item((LPDRAWITEMSTRUCT)lParam);
