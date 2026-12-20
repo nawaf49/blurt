@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.48"
+#define APP_VERSION    L"v1.11.49"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1606,7 +1606,9 @@ static void compute_counts(void) {
   A.words = 0;
   A.lines = 0;
   A.gutter_entries = 1;
-  A.gutter_active = 1;
+  /* Empty buffer still has one logical row. 0 is the empty-state sentinel so
+     EN_CHANGE/gutter cache see the change from a real active entry to empty. */
+  A.gutter_active = 0;
   if (len > 0) {
     wchar_t *buf = malloc(((size_t)len + 1) * sizeof(wchar_t));
     if (buf) {
@@ -2753,15 +2755,16 @@ static int logical_entry_at(const int *starts, int nstarts, int idx) {
   return ans + 1;
 }
 
-/* 1-based logical entry containing the caret (or the active run line). Shared
-   by the gutter painter and its change-detection signature so both agree. */
+/* 1-based logical entry containing the caret (or the active run line), or 0
+   for an empty buffer. Shared by the gutter painter and its change-detection
+   signature so both agree; draw_line_numbers maps 0 to the single "1" row. */
 static int active_logical_entry(void) {
   if (A.running && A.active_line > 0) return A.active_line;
-  if (!A.text) return 1;
+  if (!A.text) return 0;
   DWORD sel = (DWORD)SendMessageW(A.text, EM_GETSEL, 0, 0);
   int caret = (int)LOWORD(sel);
   int len = GetWindowTextLengthW(A.text);
-  if (len <= 0) return 1;
+  if (len <= 0) return 0;
   wchar_t *buf = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
   if (!buf) return 1;
   GetWindowTextW(A.text, buf, len + 1);
@@ -2803,6 +2806,25 @@ static void draw_line_numbers(HDC dc, RECT item) {
   SendMessageW(A.text, EM_GETRECT, 0, (LPARAM)&fmt);
   int bottom = item.top + fmt.bottom;
   if (first < 0) first = 0;
+  int text_len = A.text ? GetWindowTextLengthW(A.text) : 0;
+
+  /* An empty EDIT has no character at EM_POSFROMCHAR(0), so the normal row loop
+     would leave the gutter blank. Draw its single logical "1" explicitly with
+     the active accent; active_logical_entry() reports 0 for this empty state. */
+  if (text_len == 0) {
+    int y = item.top + fmt.top;
+    if (y < item.top) y = item.top;
+    wchar_t num[32];
+    StringCchPrintfW(num, 32, L"%d", 1);
+    RECT r = { item.left, y, item.right - S(5), y + S(18) };
+    COLORREF bar = ((GetFocus() == A.text) || A.running)
+        ? CLR_ACCENT : mix_color(CLR_ACCENT, CLR_PANEL, 45);
+    draw_gutter_active_bar(dc, item, y, num, bar);
+    draw_str(dc, num, r, A.f_mono, CLR_ACCENT,
+        DT_RIGHT | DT_TOP | DT_SINGLELINE);
+    SelectObject(dc, of);
+    return;
+  }
 
   /* Word wrap turns paragraphs into multiple visual rows. Build a compact map
      of newline-delimited logical entries once per paint, then label only the
@@ -2811,7 +2833,6 @@ static void draw_line_numbers(HDC dc, RECT item) {
   int *starts = NULL;
   unsigned char *blank = NULL;
   int buflen = 0, nstarts = 0;
-  int text_len = GetWindowTextLengthW(A.text);
   if (text_len >= 0 && text_len <= 512000) {
     buf = (wchar_t *)malloc(((size_t)text_len + 1) * sizeof(wchar_t));
     starts = (int *)malloc(((size_t)text_len + 2) * sizeof(int));
@@ -7461,8 +7482,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           if (A.gutter) InvalidateRect(A.gutter, NULL, FALSE);
         }
         /* Live counters: refresh only the stats readout, and only when its
-           formatted string actually changed. No parent/card/dropdown repaint
-           and no full-bar redraw (the bar itself is double-buffered). */
+           formatted string actually changed. This also syncs empty manual
+           deletion (0/0/0) with no parent/card/dropdown layout shake and no
+           full-bar redraw (the bar itself is double-buffered). */
         {
           wchar_t cur[80];
           format_pool_stats(cur, 80);
