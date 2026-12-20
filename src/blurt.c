@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.45"
+#define APP_VERSION    L"v1.11.46"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -164,6 +164,10 @@ typedef struct {
   int gutter_cache_w, gutter_cache_h;
   int gutter_sig_first, gutter_sig_count, gutter_sig_active;
   int gutter_sig_w, gutter_sig_bar;
+  HBITMAP pool_cache;
+  int pool_cache_w, pool_cache_h, pool_cache_sel;
+  wchar_t pool_cache_stats[80];
+  wchar_t pool_cache_label[96];
   ULONGLONG session_active_ms, active_start;
   BOOL run_infinite;
   HANDLE thread, stop, resume;
@@ -490,81 +494,11 @@ static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
   DeleteObject(b);
 }
 
-/* Plain GDI fill for large card surfaces. No supersampling/HALFTONE, so it
-   cannot blur or overwrite the 1px border band drawn after it. */
-static void fill_card(HDC dc, RECT r, int radius, COLORREF fill) {
+static void aa_widget(HDC dc, RECT r, int radius, COLORREF backdrop,
+    COLORREF fill, COLORREF edge) {
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w <= 0 || h <= 0) return;
-  int d = radius * 2;
-  if (d > w) d = w;
-  if (d > h) d = h;
-  if (d < 1) d = 1;
-  HBRUSH b = CreateSolidBrush(fill);
-  HPEN p = CreatePen(PS_SOLID, 1, fill);
-  HGDIOBJ ob = SelectObject(dc, b);
-  HGDIOBJ op = SelectObject(dc, p);
-  RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
-  SelectObject(dc, op);
-  SelectObject(dc, ob);
-  DeleteObject(p);
-  DeleteObject(b);
-}
-
-static void draw_card_border(HDC dc, RECT r, int radius, COLORREF edge) {
-  /* One identical 1px stroke for every card frame. Same COLORREF, pen width,
-     radius, and no InflateRect adjustment; only the RECT differs. */
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  int d = radius * 2;
-  if (d > w) d = w;
-  if (d > h) d = h;
-  if (d < 1) d = 1;
-  HPEN pen = CreatePen(PS_SOLID, 1, edge);
-  HGDIOBJ old_pen = SelectObject(dc, pen);
-  HGDIOBJ old_brush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-  RoundRect(dc, r.left, r.top, r.right, r.bottom, d, d);
-  SelectObject(dc, old_brush);
-  SelectObject(dc, old_pen);
-  DeleteObject(pen);
-}
-
-static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
-    COLORREF edge) {
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  SsCanvas c;
-  if (!ss_begin(&c, dc, r, 4)) {
-    round_panel_fallback(dc, r, radius, fill, edge);
-    return;
-  }
-  int s = c.scale, ww = w * s, hh = h * s;
-  int d = radius * 2 * s;
-  if (d > ww) d = ww;
-  if (d > hh) d = hh;
-  if (d < 1) d = 1;
-  BOOL outline = edge != fill;
-  HBRUSH b = CreateSolidBrush(fill);
-  HPEN p = CreatePen(PS_SOLID, outline ? s : 1, edge);
-  HGDIOBJ ob = SelectObject(c.mem, b);
-  HGDIOBJ op = SelectObject(c.mem, p);
-  int inset = outline ? s / 2 : 0;
-  RoundRect(c.mem, inset, inset, ww - inset, hh - inset, d, d);
-  SelectObject(c.mem, op);
-  SelectObject(c.mem, ob);
-  DeleteObject(p);
-  DeleteObject(b);
-  ss_end(&c);
-}
-
-/* Idle/state pill: 4x supersampled offscreen capsule. The offscreen surface is
-   pre-filled with the exact header background instead of a stretched copy of
-   the destination, so downscaling cannot leave a double-border fringe. The
-   1px stroke is drawn at 4x, inset by half its width so it fully covers the
-   fill boundary, then HALFTONE-scaled: smooth curved ends, no GDI stair-step. */
-static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  const int scale = 4;
+  int scale = (w * h <= 80000) ? 4 : 2; /* cap offscreen memory on large cards */
   int ww = w * scale, hh = h * scale;
   BITMAPINFO bi;
   ZeroMemory(&bi, sizeof(bi));
@@ -576,28 +510,30 @@ static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
   bi.bmiHeader.biCompression = BI_RGB;
   void *bits = NULL;
   HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-  if (!bmp) { round_panel_fallback(dc, r, h / 2, fill, edge); return; }
+  if (!bmp) { round_panel_fallback(dc, r, radius, fill, edge); return; }
   HDC mem = CreateCompatibleDC(dc);
   if (!mem) {
     DeleteObject(bmp);
-    round_panel_fallback(dc, r, h / 2, fill, edge);
+    round_panel_fallback(dc, r, radius, fill, edge);
     return;
   }
   HGDIOBJ old = SelectObject(mem, bmp);
   RECT full = { 0, 0, ww, hh };
-  HBRUSH bg = CreateSolidBrush(CLR_BG);
-  FillRect(mem, &full, bg);
-  DeleteObject(bg);
-  int d = hh; /* capsule ends: ellipse diameter equals the pill height */
+  HBRUSH bb = CreateSolidBrush(backdrop);
+  FillRect(mem, &full, bb);
+  DeleteObject(bb);
+  int d = radius * 2 * scale;
   if (d > ww) d = ww;
-  /* Solid interior first; the thick pen hides the raw 4x edge before scaling. */
+  if (d > hh) d = hh;
+  if (d < 1) d = 1;
+  /* Solid interior first; the thick pen hides the raw scaled edge. */
   HBRUSH fb = CreateSolidBrush(fill);
   HPEN fp = CreatePen(PS_SOLID, 1, fill);
   HGDIOBJ ob = SelectObject(mem, fb), op = SelectObject(mem, fp);
   RoundRect(mem, 0, 0, ww, hh, d, d);
   SelectObject(mem, op); SelectObject(mem, ob);
   DeleteObject(fp); DeleteObject(fb);
-  /* Final 1px stroke, fully inside the fill boundary: no halo or fringe. */
+  /* Final 1px stroke inset by half its scaled width: no halo or fringe. */
   int inset = scale / 2;
   HPEN ep = CreatePen(PS_SOLID, scale, edge);
   op = SelectObject(mem, ep);
@@ -612,6 +548,17 @@ static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
   SelectObject(mem, old);
   DeleteDC(mem);
   DeleteObject(bmp);
+}
+
+/* Inset control sitting on a panel surface. */
+static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
+    COLORREF edge) {
+  aa_widget(dc, r, radius, CLR_PANEL, fill, edge);
+}
+
+/* Status pill sits on the header background. */
+static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
+  aa_widget(dc, r, (r.bottom - r.top) / 2, CLR_BG, fill, edge);
 }
 
 static void fill_circle(HDC dc, RECT r, COLORREF color) {
@@ -1693,6 +1640,15 @@ static void compute_counts(void) {
   }
 }
 
+/* The exact readout string shown on the pool bar; shared by the painter and
+   EN_CHANGE so the double-buffered cache can detect a real content change. */
+static void format_pool_stats(wchar_t *out, int cch) {
+  const wchar_t *line_word = (A.lines == 1) ? L"Line" : L"Lines";
+  StringCchPrintfW(out, cch,
+      L"%d Characters \x00B7 %d Words \x00B7 %d %s",
+      A.chars, A.words, A.lines, line_word);
+}
+
 static void update_count(void) {
   compute_counts();
   sync_editor_scrollbar(FALSE);
@@ -2686,24 +2642,24 @@ static void paint(HDC dc, RECT client) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 
-  /* Card fills first (plain GDI, no SS/HALFTONE) so they cannot blur the
-     1px border band. All three borders are drawn after fills, same call. */
-  fill_card(dc, A.rc_toolbar, S(8), CLR_PANEL);
+  /* Every card is one single-pass AA surface (fill + identical 1px stroke),
+     painted before its contents so no corner is overwritten or re-stroked. */
+  aa_widget(dc, A.rc_toolbar, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
 
   if (A.find_open) {
-    fill_card(dc, A.rc_find, S(8), CLR_PANEL2);
+    aa_widget(dc, A.rc_find, S(8), CLR_BG, CLR_PANEL2, CLR_BORDER);
     RECT flabel = { A.rc_find.left + S(10), A.rc_find.top,
                     A.rc_find.left + S(42), A.rc_find.bottom };
     draw_str(dc, L"Find", flabel, A.f_chip, CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  fill_card(dc, A.rc_editor, S(8), CLR_PANEL);
+  aa_widget(dc, A.rc_editor, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
   /* Gutter separator: runs cleanly from top to bottom inner edge of editor. */
   vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
         A.rc_editor.bottom - A.rc_editor.top - 2, CLR_BORDER);
 
-  fill_card(dc, A.rc_card, S(8), CLR_PANEL);
+  aa_widget(dc, A.rc_card, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
   if (A.rc_hot.left > A.rc_msg.right) {
     vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + sep,
           A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_BORDER);
@@ -2762,19 +2718,6 @@ static void paint(HDC dc, RECT client) {
       A.capture ? CLR_ACCENT : (hot_all ? CLR_FAINT : CLR_WARN),
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  /* Last-writer: draw all outer card borders at the very end of paint(),
-     after fills and interior content. Same COLORREF/pen/radius/geometry.
-     A.text/A.gutter are inset >=2px inside A.rc_editor and WS_CLIPCHILDREN
-     keeps child WM_PAINT/WM_CTLCOLOREDIT/scrollbar/DefWindowProc off it. */
-  {
-    const COLORREF stroke = CLR_BORDER;
-    const int radius = S(8);
-    draw_card_border(dc, A.rc_toolbar, radius, stroke);
-    if (A.find_open) draw_card_border(dc, A.rc_find, radius, stroke);
-    /* Exact same call as the lower card border. */
-    draw_card_border(dc, A.rc_card, radius, stroke);
-    draw_card_border(dc, A.rc_editor, radius, stroke);
-  }
 }
 
 
@@ -2985,6 +2928,75 @@ static void paint_gutter_buffered(LPDRAWITEMSTRUCT d) {
     DeleteDC(mem);
   }
 }
+
+/* Double-buffered Message Pool bar. The chrome and readout are composed once
+   into an offscreen bitmap and only regenerated when the formatted stats, the
+   pool label/selection or the hover/pressed state actually changes; ordinary
+   repaints just blit identical pixels, so the bar and stats never shake. */
+static void paint_pool_buffered(LPDRAWITEMSTRUCT d, BOOL pressed) {
+  RECT r = d->rcItem;
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  wchar_t stats[80], label[96];
+  format_pool_stats(stats, 80);
+  GetWindowTextW(d->hwndItem, label, 96);
+  BOOL hot = A.hover_ctl == ID_POOL;
+  int sel = (pool_popup ? 1 : 0) | (hot ? 2 : 0) | (pressed ? 4 : 0);
+  BOOL need = !A.pool_cache || A.pool_cache_w != w ||
+      A.pool_cache_h != h || A.pool_cache_sel != sel ||
+      wcscmp(A.pool_cache_stats, stats) != 0 ||
+      wcscmp(A.pool_cache_label, label) != 0;
+  if (need) {
+    if (!A.pool_cache || A.pool_cache_w != w || A.pool_cache_h != h) {
+      if (A.pool_cache) DeleteObject(A.pool_cache);
+      A.pool_cache = CreateCompatibleBitmap(d->hDC, w, h);
+      A.pool_cache_w = w;
+      A.pool_cache_h = h;
+    }
+    if (A.pool_cache) {
+      HDC mem = CreateCompatibleDC(d->hDC);
+      HGDIOBJ old = SelectObject(mem, A.pool_cache);
+      RECT mr = { 0, 0, w, h };
+      COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16)
+          : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
+      COLORREF accent = (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER;
+      aa_widget(mem, mr, S(6), CLR_PANEL, fill, accent);
+      RECT tr = { S(10), 0, w - S(22), h };
+      int stats_w = text_w(mem, A.f_sub, stats);
+      int stats_right = w - S(24);
+      int stats_left = stats_right - stats_w;
+      if (stats_left >= S(150)) {
+        RECT sr = { stats_left, 0, stats_right, h };
+        draw_str(mem, stats, sr, A.f_sub, CLR_FAINT,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        tr.right = stats_left - S(10);
+      }
+      draw_str(mem, label, tr, A.f_body, CLR_TEXT,
+          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+      int cx = w - S(12), cy = h / 2;
+      HPEN pen = CreatePen(PS_SOLID, S(1),
+          (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED);
+      HGDIOBJ op = SelectObject(mem, pen);
+      MoveToEx(mem, cx - S(3), cy - S(1), NULL);
+      LineTo(mem, cx, cy + S(2));
+      LineTo(mem, cx + S(3), cy - S(1));
+      SelectObject(mem, op);
+      DeleteObject(pen);
+      SelectObject(mem, old);
+      DeleteDC(mem);
+      A.pool_cache_sel = sel;
+      StringCchCopyW(A.pool_cache_stats, 80, stats);
+      StringCchCopyW(A.pool_cache_label, 96, label);
+    }
+  }
+  if (A.pool_cache) {
+    HDC mem = CreateCompatibleDC(d->hDC);
+    HGDIOBJ old = SelectObject(mem, A.pool_cache);
+    BitBlt(d->hDC, r.left, r.top, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+  }
+}
 /* ---------- owner draw ---------- */
 static void draw_item(LPDRAWITEMSTRUCT d) {
   HDC dc = d->hDC;
@@ -3134,40 +3146,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_POOL) {
-    BOOL hot = A.hover_ctl == ID_POOL;
-    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
-    /* Draw as a clean inset control inside the toolbar card. */
-    COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16) : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
-    round_panel(dc, d->rcItem, S(6), fill, (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER);
-    wchar_t label[96];
-    GetWindowTextW(d->hwndItem, label, 96);
-    RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
-                d->rcItem.right - S(22), d->rcItem.bottom };
-    wchar_t stats[80];
-    const wchar_t *line_word = (A.lines == 1) ? L"Line" : L"Lines";
-    StringCchPrintfW(stats, 80,
-        L"%d Characters \x00B7 %d Words \x00B7 %d %s",
-        A.chars, A.words, A.lines, line_word);
-    int stats_w = text_w(dc, A.f_sub, stats);
-    int stats_right = d->rcItem.right - S(24);
-    int stats_left = stats_right - stats_w;
-    if (stats_left - d->rcItem.left >= S(150)) {
-      RECT sr = { stats_left, d->rcItem.top, stats_right, d->rcItem.bottom };
-      draw_str(dc, stats, sr, A.f_sub, CLR_FAINT,
-          DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-      tr.right = stats_left - S(10);
-    }
-    draw_str(dc, label, tr, A.f_body, CLR_TEXT,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    int cx = d->rcItem.right - S(12);
-    int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED);
-    HGDIOBJ op = SelectObject(dc, pen);
-    MoveToEx(dc, cx - S(3), cy - S(1), NULL);
-    LineTo(dc, cx, cy + S(2));
-    LineTo(dc, cx + S(3), cy - S(1));
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    paint_pool_buffered(d, pressed);
     return;
   }
 
@@ -3202,7 +3181,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   COLORREF fill = capturing ? CLR_ACCENT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
   COLORREF border = capturing ? CLR_ACCENT : (hot ? (is_clear ? mix_color(CLR_BORDER, CLR_DANGER, 35) : CLR_ACCENT) : CLR_BORDER);
   COLORREF fg = capturing ? CLR_DARK : (is_clear && hot ? mix_color(CLR_TEXT, CLR_DANGER, 25) : CLR_TEXT);
-  round_panel(dc, d->rcItem, S(6), fill, border);
+  aa_widget(dc, d->rcItem, S(6), on_find ? CLR_PANEL2 : CLR_PANEL, fill, border);
   draw_str(dc, label, d->rcItem, A.f_button, fg,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
@@ -4391,8 +4370,7 @@ static void pool_row_icon_rects(RECT row, RECT *ren, RECT *dup, RECT *del) {
 }
 
 static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
-  fill_rect(dc, rc, A.b_panel);
-  flat_frame(dc, rc, CLR_BORDER);
+  aa_widget(dc, rc, S(6), CLR_PANEL, CLR_PANEL, CLR_BORDER);
   int pad = S(6);
   int scroll = g_pool_count > pool_visible_rows;
   for (int i = pool_scroll;
@@ -4690,6 +4668,7 @@ static void close_pool_popup(void) {
   if (!h) return;
   pool_popup = NULL;
   pool_popup_ready = FALSE;
+  if (A.btn_pool) InvalidateRect(A.btn_pool, NULL, FALSE);
   DestroyWindow(h);
 }
 
@@ -4723,6 +4702,7 @@ static void open_pool_popup(void) {
       GetModuleHandleW(NULL), NULL);
   if (!pool_popup) return;
   pool_popup_ready = FALSE;
+  if (A.btn_pool) InvalidateRect(A.btn_pool, NULL, FALSE);
   ShowWindow(pool_popup, SW_SHOW);
   SetFocus(pool_popup);
   pool_popup_ready = TRUE;
@@ -5058,8 +5038,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
-      fill_rect(dc, rc, A.b_panel);
-      flat_frame(dc, rc, CLR_BORDER);
+      aa_widget(dc, rc, S(6), CLR_PANEL, CLR_PANEL, CLR_BORDER);
       int row_h = unit_row_height();
       int cur = unit_popup_index();
       int hov = *unit_hover_slot();
@@ -5222,8 +5201,7 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
-      fill_rect(dc, rc, A.b_panel);
-      flat_frame(dc, rc, CLR_BORDER);
+      aa_widget(dc, rc, S(6), CLR_PANEL, CLR_PANEL, CLR_BORDER);
       int row_h = choice_row_height();
       for (int i = 0; i < choice_count(); i++) {
         RECT row = { 1, 1 + i * row_h, rc.right - 1, 1 + (i + 1) * row_h };
@@ -7487,9 +7465,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           /* Logical line/entry changed: repaint only the gutter. */
           InvalidateRect(A.gutter, NULL, FALSE);
         }
-        /* Characters / Words / Lines live on the pool button only: refresh that
-           label in place, never re-layout the card or any dropdown. */
-        if (A.btn_pool) InvalidateRect(A.btn_pool, NULL, FALSE);
+        /* Live counters: refresh only the stats readout, and only when its
+           formatted string actually changed. No parent/card/dropdown repaint
+           and no full-bar redraw (the bar itself is double-buffered). */
+        {
+          wchar_t cur[80];
+          format_pool_stats(cur, 80);
+          if (A.btn_pool && wcscmp(A.pool_cache_stats, cur) != 0) {
+            RECT pr;
+            GetClientRect(A.btn_pool, &pr);
+            RECT sr = { pr.right - S(240), 0, pr.right, pr.bottom };
+            InvalidateRect(A.btn_pool, &sr, FALSE);
+          }
+        }
         pool_touch();
         /* No ES_AUTOHSCROLL: wrapped text should never ghost-scroll off-screen. */
         SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
@@ -7952,6 +7940,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       free(g_pools);
       g_pools = NULL;
       if (A.gutter_cache) { DeleteObject(A.gutter_cache); A.gutter_cache = NULL; }
+      if (A.pool_cache) { DeleteObject(A.pool_cache); A.pool_cache = NULL; }
       HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_edit, A.b_accent,
                            A.b_accent_soft, A.b_accent_press, A.b_danger_bg,
                            A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft };
