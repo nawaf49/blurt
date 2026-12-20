@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.42"
+#define APP_VERSION    L"v1.11.43"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -158,6 +158,8 @@ typedef struct {
   volatile LONG64 run_sent;
   LONG64 session_msgs;
   int gutter_w;
+  int gutter_entries;
+  int gutter_active;
   ULONGLONG session_active_ms, active_start;
   BOOL run_infinite;
   HANDLE thread, stop, resume;
@@ -282,6 +284,7 @@ static LRESULT CALLBACK hover_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
 static void session_stats_text(wchar_t *buf, int cch);
 static ULONGLONG session_active_now(void);
 static void layout(void);
+static void set_rect(RECT *r, int l, int t, int right, int bottom);
 static void tray_sync(void);
 static void tray_balloon(const wchar_t *title, const wchar_t *text, int kind);
 static void cue_event(int kind, const wchar_t *title, const wchar_t *text);
@@ -1538,20 +1541,74 @@ static void sync_editor_scrollbar(BOOL force) {
   if (force) set_editor_margins();
 }
 
-static void update_count(void) {
-  int len = GetWindowTextLengthW(A.text);
+static int gutter_digit_bucket(int entries) {
+  int digits = 1;
+  int t = entries > 1 ? entries : 1;
+  while (t >= 10 && digits < 10) { digits++; t /= 10; }
+  if (digits < 2) digits = 2;
+  if (digits > 6) digits = 6; /* cap: comfortable for 5 digits, no hijack on extremes */
+  return digits;
+}
+
+static int gutter_width_for(HDC dc, int entries) {
+  int digits = gutter_digit_bucket(entries);
+  wchar_t sample[16];
+  for (int i = 0; i < digits && i < 15; i++) sample[i] = L'8';
+  sample[digits] = 0;
+  int w = text_w(dc, A.f_mono ? A.f_mono : A.f_body, sample) + S(20);
+  int min_w = A.compact ? S(38) : S(46);
+  int max_w = A.compact ? S(72) : S(92);
+  if (w < min_w) w = min_w;
+  if (w > max_w) w = max_w;
+  return w;
+}
+
+/* Reposition only the editor children when the gutter digit bucket changes.
+   No dropdown/card layout pass and no whole-window invalidation. */
+static void update_editor_gutter_layout(HDC dc) {
+  if (!A.text || !A.gutter) return;
+  int w = gutter_width_for(dc, A.gutter_entries);
+  if (w == A.gutter_w) return;
+  A.gutter_w = w;
+  int inset = S(3);
+  if (inset < 2) inset = 2;
+  set_rect(&A.rc_gutter, A.rc_editor.left + inset, A.rc_editor.top + inset,
+      A.rc_editor.left + w, A.rc_editor.bottom - inset);
+  set_rect(&A.rc_text, A.rc_editor.left + w + 1, A.rc_editor.top + inset,
+      A.rc_editor.right - inset, A.rc_editor.bottom - inset);
+  MoveWindow(A.gutter, A.rc_gutter.left, A.rc_gutter.top,
+      A.rc_gutter.right - A.rc_gutter.left, A.rc_gutter.bottom - A.rc_gutter.top, TRUE);
+  MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
+      A.rc_text.right - A.rc_text.left, A.rc_text.bottom - A.rc_text.top, TRUE);
+  set_editor_margins();
+  sync_editor_scrollbar(FALSE);
+  InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+}
+
+/* Compute counters and gutter state only. Painting is the caller's choice so
+   EN_CHANGE can avoid broad parent/child invalidations. */
+static void compute_counts(void) {
+  int len = A.text ? GetWindowTextLengthW(A.text) : 0;
   A.chars = len;
   A.words = 0;
   A.lines = 0;
+  A.gutter_entries = 1;
+  A.gutter_active = 1;
   if (len > 0) {
     wchar_t *buf = malloc(((size_t)len + 1) * sizeof(wchar_t));
     if (buf) {
-      int lines = 0, words = 0;
+      int lines = 0, words = 0, entries = 1;
       BOOL line_has_text = FALSE, in_word = FALSE;
       GetWindowTextW(A.text, buf, len + 1);
+      DWORD sel = (DWORD)SendMessageW(A.text, EM_GETSEL, 0, 0);
+      int caret = (int)LOWORD(sel);
+      if (caret < 0) caret = 0;
+      if (caret > len) caret = len;
       for (int i = 0; i < len; i++) {
+        if (i == caret) A.gutter_active = entries;
         wchar_t ch = buf[i];
         if (ch == L'\r' || ch == L'\n') {
+          if (ch == L'\n') entries++;
           if (line_has_text) lines++;
           line_has_text = FALSE;
           in_word = FALSE;
@@ -1567,11 +1624,17 @@ static void update_count(void) {
         }
       }
       if (line_has_text) lines++;
+      if (caret >= len) A.gutter_active = entries;
       A.lines = lines;
       A.words = words;
+      A.gutter_entries = entries;
       free(buf);
     }
   }
+}
+
+static void update_count(void) {
+  compute_counts();
   sync_editor_scrollbar(FALSE);
   InvalidateRect(A.gutter, NULL, TRUE);
   InvalidateRect(A.btn_pool, NULL, FALSE);
@@ -1943,27 +2006,8 @@ static void layout(void) {
       A.rc_pool.right - A.rc_pool.left, A.rc_pool.bottom - A.rc_pool.top, TRUE);
 
   HDC mdc = GetDC(A.hwnd);
-  int line_count = 1;
-  if (A.text) {
-    line_count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
-    if (line_count < 1) line_count = 1;
-  }
-  {
-    int digits = 1;
-    int t = line_count;
-    while (t >= 10 && digits < 10) { digits++; t /= 10; }
-    if (digits < 2) digits = 2;
-    if (digits > 6) digits = 6; /* cap: comfortable for 5 digits, no hijack on extremes */
-    wchar_t sample[16];
-    for (int i = 0; i < digits && i < 15; i++) sample[i] = L'8';
-    sample[digits] = 0;
-    int gutter_w = text_w(mdc, A.f_mono ? A.f_mono : A.f_body, sample) + S(20);
-    int min_gw = A.compact ? S(38) : S(46);
-    int max_gw = A.compact ? S(72) : S(92);
-    if (gutter_w < min_gw) gutter_w = min_gw;
-    if (gutter_w > max_gw) gutter_w = max_gw;
-    A.gutter_w = gutter_w;
-  }
+  if (A.gutter_entries < 1) A.gutter_entries = 1;
+  A.gutter_w = gutter_width_for(mdc, A.gutter_entries);
   int gutter_w = A.gutter_w;
   int text_y = A.rc_toolbar.bottom + outer;
   int prog_y = H - m; /* progress strip is flush/hidden */
@@ -2528,9 +2572,8 @@ static void paint(HDC dc, RECT client) {
     StringCchCopyW(state_label, 96, A.state);
   }
 
-  /* A compact status pill: soft state tint, no 1px outline and a smooth dot,
-     centered on the wordmark's cap height so Idle sits on the same optical
-     line as Blurt. */
+  /* A compact status pill centered on the wordmark's cap height. Idle uses
+     the exact card fill and 1px card border stroke; active states keep tints. */
   int pill_h = A.compact ? S(19) : S(22);
   int pill_top = cap_center - pill_h / 2;
   if (pill_top < A.rc_header.top + S(3)) pill_top = A.rc_header.top + S(3);
@@ -2565,12 +2608,17 @@ static void paint(HDC dc, RECT client) {
     pill_ink = mix_color(CLR_TEXT, violet, 30);
     pill_dot = violet;
   } else {
-    /* Idle: match card styling (panel fill/border). */
     pill_fill = CLR_PANEL;
     pill_ink = mix_color(CLR_TEXT, CLR_MUTED, 35);
     pill_dot = mix_color(CLR_MUTED, CLR_TEXT, 25);
   }
-  round_panel(dc, badge, pill_h / 2, pill_fill, CLR_BORDER);
+  if (A.state_tone == TONE_MUTED) {
+    /* Direct card parity: same plain fill + identical 1px CLR_BORDER stroke. */
+    fill_card(dc, badge, pill_h / 2, CLR_PANEL);
+    draw_card_border(dc, badge, pill_h / 2, CLR_BORDER);
+  } else {
+    round_panel(dc, badge, pill_h / 2, pill_fill, CLR_BORDER);
+  }
   int dot_cy = (badge.top + badge.bottom) / 2;
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
@@ -2703,6 +2751,28 @@ static int logical_entry_at(const int *starts, int nstarts, int idx) {
   return ans + 1;
 }
 
+/* Draw the 2px active-entry bar centered on the glyph box of any visible row
+   of that entry, including wrapped continuation rows. */
+static void draw_gutter_active_bar(HDC dc, RECT item, int y,
+    const wchar_t *glyph, COLORREF bar) {
+  HGDIOBJ ofm = SelectObject(dc, A.f_mono);
+  SIZE sz = {0, 0};
+  GetTextExtentPoint32W(dc, glyph, lstrlenW(glyph), &sz);
+  int gh = sz.cy > 0 ? sz.cy : S(14);
+  int gy = y + ((S(18) - gh) / 2);
+  RECT br = { item.left + S(2), gy, item.left + S(2) + S(2), gy + gh };
+  HBRUSH bb = CreateSolidBrush(bar);
+  HPEN bp = CreatePen(PS_SOLID, 1, bar);
+  HGDIOBJ ob = SelectObject(dc, bb);
+  HGDIOBJ op = SelectObject(dc, bp);
+  RoundRect(dc, br.left, br.top, br.right, br.bottom, S(2), S(2));
+  SelectObject(dc, op);
+  SelectObject(dc, ob);
+  SelectObject(dc, ofm);
+  DeleteObject(bp);
+  DeleteObject(bb);
+}
+
 static void draw_line_numbers(HDC dc, RECT item) {
   int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0); /* visual rows */
   int first = (int)SendMessageW(A.text, EM_GETFIRSTVISIBLELINE, 0, 0);
@@ -2776,11 +2846,15 @@ static void draw_line_numbers(HDC dc, RECT item) {
       logical = logical_entry_at(starts, nstarts, idx);
     }
 
-    BOOL active = (!continuation && logical == hl_logical);
+    BOOL active = (logical == hl_logical);
+    COLORREF bar = ((GetFocus() == A.text) || A.running)
+        ? CLR_ACCENT : mix_color(CLR_ACCENT, CLR_PANEL, 45);
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
 
     if (continuation) {
-      /* Subtle mark for wrapped rows: no new entry number. */
+      /* Subtle mark for wrapped rows: no new entry number. The active bar
+         still extends across every visible continuation of that entry. */
+      if (active) draw_gutter_active_bar(dc, item, y, L"\x00B7", bar);
       draw_str(dc, L"\x00B7", r, A.f_mono, CLR_GUTTER_DIM,
           DT_RIGHT | DT_TOP | DT_SINGLELINE);
       continue;
@@ -2788,27 +2862,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
 
     wchar_t num[32];
     StringCchPrintfW(num, 32, L"%d", logical);
-    if (active) {
-      BOOL focused = (GetFocus() == A.text) || A.running;
-      /* Crisp 2px accent indicator bar, centered on the number glyph box; dimmer when unfocused. */
-      COLORREF bar = focused ? CLR_ACCENT : mix_color(CLR_ACCENT, CLR_PANEL, 45);
-      HGDIOBJ ofm = SelectObject(dc, A.f_mono);
-      SIZE sz = {0, 0};
-      GetTextExtentPoint32W(dc, num, lstrlenW(num), &sz);
-      SelectObject(dc, ofm);
-      int gh = sz.cy > 0 ? sz.cy : S(14);
-      int gy = y + ((S(18) - gh) / 2);
-      RECT br = { item.left + S(2), gy, item.left + S(2) + S(2), gy + gh };
-      HBRUSH bb = CreateSolidBrush(bar);
-      HPEN bp = CreatePen(PS_SOLID, 1, bar);
-      HGDIOBJ ob = SelectObject(dc, bb);
-      HGDIOBJ op = SelectObject(dc, bp);
-      RoundRect(dc, br.left, br.top, br.right, br.bottom, S(2), S(2));
-      SelectObject(dc, op);
-      SelectObject(dc, ob);
-      DeleteObject(bp);
-      DeleteObject(bb);
-    }
+    if (active) draw_gutter_active_bar(dc, item, y, num, bar);
     BOOL dim = starts ? (logical - 1 < nstarts ? blank[logical - 1] : FALSE)
                       : line_is_blank(first + i, idx);
     draw_str(dc, num, r, A.f_mono,
@@ -7306,13 +7360,25 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       int id = LOWORD(wParam);
       int code = HIWORD(wParam);
       if (id == ID_TEXT && code == EN_CHANGE) {
-        update_count();
+        int old_entries = A.gutter_entries;
+        int old_active = A.gutter_active;
+        int old_bucket = gutter_digit_bucket(A.gutter_entries);
+        /* Counters only: no layout pass, no parent repaint, no child repaint. */
+        compute_counts();
         history_schedule();
-        {
-          int old_gw = A.gutter_w;
-          layout();
-          if (A.gutter_w != old_gw) InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
+        if (A.gutter_entries != old_entries) sync_editor_scrollbar(FALSE);
+        if (gutter_digit_bucket(A.gutter_entries) != old_bucket) {
+          HDC dc = GetDC(A.hwnd);
+          update_editor_gutter_layout(dc);
+          ReleaseDC(A.hwnd, dc);
+          InvalidateRect(A.gutter, NULL, FALSE);
+        } else if (A.gutter_active != old_active) {
+          /* Active logical entry changed: repaint only the gutter. */
+          InvalidateRect(A.gutter, NULL, FALSE);
         }
+        /* Counter text lives on the pool button only; update it in place. */
+        InvalidateRect(A.btn_pool, NULL, FALSE);
+        pool_touch();
         /* No ES_AUTOHSCROLL: wrapped text should never ghost-scroll off-screen. */
         SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
         break;
