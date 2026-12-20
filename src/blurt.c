@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.43"
+#define APP_VERSION    L"v1.11.44"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1581,8 +1581,6 @@ static void update_editor_gutter_layout(HDC dc) {
   MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
       A.rc_text.right - A.rc_text.left, A.rc_text.bottom - A.rc_text.top, TRUE);
   set_editor_margins();
-  sync_editor_scrollbar(FALSE);
-  InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
 }
 
 /* Compute counters and gutter state only. Painting is the caller's choice so
@@ -2572,8 +2570,8 @@ static void paint(HDC dc, RECT client) {
     StringCchCopyW(state_label, 96, A.state);
   }
 
-  /* A compact status pill centered on the wordmark's cap height. Idle uses
-     the exact card fill and 1px card border stroke; active states keep tints. */
+  /* A compact status pill centered on the wordmark's cap height. The capsule
+     is anti-aliased with an inset 1px border; Idle uses card fill/border. */
   int pill_h = A.compact ? S(19) : S(22);
   int pill_top = cap_center - pill_h / 2;
   if (pill_top < A.rc_header.top + S(3)) pill_top = A.rc_header.top + S(3);
@@ -2612,13 +2610,9 @@ static void paint(HDC dc, RECT client) {
     pill_ink = mix_color(CLR_TEXT, CLR_MUTED, 35);
     pill_dot = mix_color(CLR_MUTED, CLR_TEXT, 25);
   }
-  if (A.state_tone == TONE_MUTED) {
-    /* Direct card parity: same plain fill + identical 1px CLR_BORDER stroke. */
-    fill_card(dc, badge, pill_h / 2, CLR_PANEL);
-    draw_card_border(dc, badge, pill_h / 2, CLR_BORDER);
-  } else {
-    round_panel(dc, badge, pill_h / 2, pill_fill, CLR_BORDER);
-  }
+  /* Supersampled capsule: inset, anti-aliased curved ends, CLR_PANEL/CLR_BORDER
+     for Idle and the existing state tints otherwise. */
+  round_panel(dc, badge, pill_h / 2, pill_fill, CLR_BORDER);
   int dot_cy = (badge.top + badge.bottom) / 2;
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
@@ -2852,10 +2846,10 @@ static void draw_line_numbers(HDC dc, RECT item) {
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
 
     if (continuation) {
-      /* Subtle mark for wrapped rows: no new entry number. The active bar
-         still extends across every visible continuation of that entry. */
-      if (active) draw_gutter_active_bar(dc, item, y, L"\x00B7", bar);
-      draw_str(dc, L"\x00B7", r, A.f_mono, CLR_GUTTER_DIM,
+      /* Wrapped rows show only a continuation dot (blue for the active
+         entry); the accent bar stays on the numbered first row. */
+      draw_str(dc, L"\x00B7", r, A.f_mono,
+          active ? CLR_ACCENT : CLR_GUTTER_DIM,
           DT_RIGHT | DT_TOP | DT_SINGLELINE);
       continue;
     }
@@ -7363,21 +7357,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         int old_entries = A.gutter_entries;
         int old_active = A.gutter_active;
         int old_bucket = gutter_digit_bucket(A.gutter_entries);
-        /* Counters only: no layout pass, no parent repaint, no child repaint. */
+        /* Counters only: no layout pass, no parent/card/dropdown invalidation. */
         compute_counts();
         history_schedule();
-        if (A.gutter_entries != old_entries) sync_editor_scrollbar(FALSE);
         if (gutter_digit_bucket(A.gutter_entries) != old_bucket) {
           HDC dc = GetDC(A.hwnd);
           update_editor_gutter_layout(dc);
           ReleaseDC(A.hwnd, dc);
           InvalidateRect(A.gutter, NULL, FALSE);
-        } else if (A.gutter_active != old_active) {
-          /* Active logical entry changed: repaint only the gutter. */
+        } else if (A.gutter_entries != old_entries || A.gutter_active != old_active) {
+          /* Logical line/entry changed: repaint only the gutter. */
           InvalidateRect(A.gutter, NULL, FALSE);
         }
-        /* Counter text lives on the pool button only; update it in place. */
-        InvalidateRect(A.btn_pool, NULL, FALSE);
         pool_touch();
         /* No ES_AUTOHSCROLL: wrapped text should never ghost-scroll off-screen. */
         SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
