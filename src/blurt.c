@@ -1193,8 +1193,9 @@ static DWORD WINAPI typing_thread(LPVOID param) {
     goto cleanup;
   }
 
-  /* Split into non-blank message lines. Whitespace-only lines are skipped,
-     matching the dimmed gutter numbers. */
+  /* Split only on real newlines: each newline-delimited entry is sent as one
+     unit, including its spaces and any visual rows created by word wrap.
+     Whitespace-only entries are skipped, matching the dimmed gutter numbers. */
   int ls = 0, src_line = 1;
   for (int i = 0; i <= r->len; i++) {
     if (i == r->len || r->text[i] == L'\n') {
@@ -2690,20 +2691,75 @@ static BOOL line_is_blank(int line, int idx) {
   return blank;
 }
 
+/* Map a character index to its 1-based logical entry (newline-delimited).
+   starts[] is sorted, so this is O(log n) per visible row. */
+static int logical_entry_at(const int *starts, int nstarts, int idx) {
+  int lo = 0, hi = nstarts - 1, ans = 0;
+  while (lo <= hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (starts[mid] <= idx) { ans = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return ans + 1;
+}
+
 static void draw_line_numbers(HDC dc, RECT item) {
-  int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
+  int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0); /* visual rows */
   int first = (int)SendMessageW(A.text, EM_GETFIRSTVISIBLELINE, 0, 0);
   RECT fmt;
   HGDIOBJ of = SelectObject(dc, A.f_sub);
   SendMessageW(A.text, EM_GETRECT, 0, (LPARAM)&fmt);
   int bottom = item.top + fmt.bottom;
   if (first < 0) first = 0;
-  int hl_line = (A.running && A.active_line > 0) ? A.active_line : 0;
-  if (!A.running && A.text) {
+
+  /* Word wrap turns paragraphs into multiple visual rows. Build a compact map
+     of newline-delimited logical entries once per paint, then label only the
+     first visual row of each entry; wrapped rows get a subtle continuation dot. */
+  wchar_t *buf = NULL;
+  int *starts = NULL;
+  unsigned char *blank = NULL;
+  int buflen = 0, nstarts = 0;
+  int text_len = GetWindowTextLengthW(A.text);
+  if (text_len >= 0 && text_len <= 512000) {
+    buf = (wchar_t *)malloc(((size_t)text_len + 1) * sizeof(wchar_t));
+    starts = (int *)malloc(((size_t)text_len + 2) * sizeof(int));
+    blank = (unsigned char *)calloc((size_t)text_len + 2, 1);
+    if (buf && starts && blank) {
+      buflen = GetWindowTextW(A.text, buf, text_len + 1);
+      if (buflen < 0) buflen = 0;
+      buf[buflen] = 0;
+      starts[0] = 0;
+      blank[0] = TRUE;
+      nstarts = 1;
+      for (int k = 0; k < buflen; k++) {
+        if (!iswspace(buf[k])) blank[nstarts - 1] = FALSE;
+        if (buf[k] == L'\n') {
+          if (nstarts < text_len + 2) {
+            starts[nstarts] = k + 1;
+            blank[nstarts] = TRUE;
+            nstarts++;
+          }
+        }
+      }
+    } else {
+      free(buf); free(starts); free(blank);
+      buf = NULL; starts = NULL; blank = NULL;
+    }
+  }
+
+  int hl_logical = 0;
+  if (A.running && A.active_line > 0) {
+    hl_logical = A.active_line;
+  } else if (A.text) {
     DWORD sel = (DWORD)SendMessageW(A.text, EM_GETSEL, 0, 0);
     int caret = (int)LOWORD(sel);
-    hl_line = (int)SendMessageW(A.text, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
+    if (starts) {
+      hl_logical = logical_entry_at(starts, nstarts, caret);
+    } else {
+      hl_logical = (int)SendMessageW(A.text, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
+    }
   }
+
   for (int i = 0; first + i < count; i++) {
     int idx = (int)SendMessageW(A.text, EM_LINEINDEX, first + i, 0);
     if (idx < 0) continue;
@@ -2712,10 +2768,26 @@ static void draw_line_numbers(HDC dc, RECT item) {
     int y = item.top + (short)HIWORD(pos);
     if (y >= bottom) break;
     if (y + S(18) <= item.top) continue;
-    wchar_t num[32];
-    StringCchPrintfW(num, 32, L"%d", first + i + 1);
-    BOOL active = (hl_line == first + i + 1);
+
+    BOOL continuation = FALSE;
+    int logical = first + i + 1; /* fallback: visual row number */
+    if (starts) {
+      continuation = (idx > 0 && idx <= buflen && buf[idx - 1] != L'\n');
+      logical = logical_entry_at(starts, nstarts, idx);
+    }
+
+    BOOL active = (!continuation && logical == hl_logical);
     RECT r = { item.left, y, item.right - S(5), y + S(18) };
+
+    if (continuation) {
+      /* Subtle mark for wrapped rows: no new entry number. */
+      draw_str(dc, L"\x00B7", r, A.f_mono, CLR_GUTTER_DIM,
+          DT_RIGHT | DT_TOP | DT_SINGLELINE);
+      continue;
+    }
+
+    wchar_t num[32];
+    StringCchPrintfW(num, 32, L"%d", logical);
     if (active) {
       BOOL focused = (GetFocus() == A.text) || A.running;
       /* Crisp 2px accent indicator bar, centered on the number glyph box; dimmer when unfocused. */
@@ -2737,13 +2809,15 @@ static void draw_line_numbers(HDC dc, RECT item) {
       DeleteObject(bp);
       DeleteObject(bb);
     }
+    BOOL dim = starts ? (logical - 1 < nstarts ? blank[logical - 1] : FALSE)
+                      : line_is_blank(first + i, idx);
     draw_str(dc, num, r, A.f_mono,
-        active ? CLR_ACCENT : (line_is_blank(first + i, idx) ? CLR_GUTTER_DIM : CLR_FAINT),
+        active ? CLR_ACCENT : (dim ? CLR_GUTTER_DIM : CLR_FAINT),
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
+  free(buf); free(starts); free(blank);
   SelectObject(dc, of);
 }
-
 /* ---------- owner draw ---------- */
 static void draw_item(LPDRAWITEMSTRUCT d) {
   HDC dc = d->hDC;
