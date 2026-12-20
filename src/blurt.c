@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.44"
+#define APP_VERSION    L"v1.11.45"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -160,6 +160,10 @@ typedef struct {
   int gutter_w;
   int gutter_entries;
   int gutter_active;
+  HBITMAP gutter_cache;
+  int gutter_cache_w, gutter_cache_h;
+  int gutter_sig_first, gutter_sig_count, gutter_sig_active;
+  int gutter_sig_w, gutter_sig_bar;
   ULONGLONG session_active_ms, active_start;
   BOOL run_infinite;
   HANDLE thread, stop, resume;
@@ -550,6 +554,64 @@ static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
   DeleteObject(p);
   DeleteObject(b);
   ss_end(&c);
+}
+
+/* Idle/state pill: 4x supersampled offscreen capsule. The offscreen surface is
+   pre-filled with the exact header background instead of a stretched copy of
+   the destination, so downscaling cannot leave a double-border fringe. The
+   1px stroke is drawn at 4x, inset by half its width so it fully covers the
+   fill boundary, then HALFTONE-scaled: smooth curved ends, no GDI stair-step. */
+static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  const int scale = 4;
+  int ww = w * scale, hh = h * scale;
+  BITMAPINFO bi;
+  ZeroMemory(&bi, sizeof(bi));
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = ww;
+  bi.bmiHeader.biHeight = -hh;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void *bits = NULL;
+  HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+  if (!bmp) { round_panel_fallback(dc, r, h / 2, fill, edge); return; }
+  HDC mem = CreateCompatibleDC(dc);
+  if (!mem) {
+    DeleteObject(bmp);
+    round_panel_fallback(dc, r, h / 2, fill, edge);
+    return;
+  }
+  HGDIOBJ old = SelectObject(mem, bmp);
+  RECT full = { 0, 0, ww, hh };
+  HBRUSH bg = CreateSolidBrush(CLR_BG);
+  FillRect(mem, &full, bg);
+  DeleteObject(bg);
+  int d = hh; /* capsule ends: ellipse diameter equals the pill height */
+  if (d > ww) d = ww;
+  /* Solid interior first; the thick pen hides the raw 4x edge before scaling. */
+  HBRUSH fb = CreateSolidBrush(fill);
+  HPEN fp = CreatePen(PS_SOLID, 1, fill);
+  HGDIOBJ ob = SelectObject(mem, fb), op = SelectObject(mem, fp);
+  RoundRect(mem, 0, 0, ww, hh, d, d);
+  SelectObject(mem, op); SelectObject(mem, ob);
+  DeleteObject(fp); DeleteObject(fb);
+  /* Final 1px stroke, fully inside the fill boundary: no halo or fringe. */
+  int inset = scale / 2;
+  HPEN ep = CreatePen(PS_SOLID, scale, edge);
+  op = SelectObject(mem, ep);
+  ob = SelectObject(mem, GetStockObject(HOLLOW_BRUSH));
+  RoundRect(mem, inset, inset, ww - inset, hh - inset, d, d);
+  SelectObject(mem, ob); SelectObject(mem, op);
+  DeleteObject(ep);
+  int old_mode = SetStretchBltMode(dc, HALFTONE);
+  SetBrushOrgEx(dc, 0, 0, NULL);
+  StretchBlt(dc, r.left, r.top, w, h, mem, 0, 0, ww, hh, SRCCOPY);
+  SetStretchBltMode(dc, old_mode);
+  SelectObject(mem, old);
+  DeleteDC(mem);
+  DeleteObject(bmp);
 }
 
 static void fill_circle(HDC dc, RECT r, COLORREF color) {
@@ -2610,9 +2672,9 @@ static void paint(HDC dc, RECT client) {
     pill_ink = mix_color(CLR_TEXT, CLR_MUTED, 35);
     pill_dot = mix_color(CLR_MUTED, CLR_TEXT, 25);
   }
-  /* Supersampled capsule: inset, anti-aliased curved ends, CLR_PANEL/CLR_BORDER
-     for Idle and the existing state tints otherwise. */
-  round_panel(dc, badge, pill_h / 2, pill_fill, CLR_BORDER);
+  /* Anti-aliased capsule: flat header background under a 4x supersampled
+     fill + 1px stroke, so Idle is exactly CLR_PANEL/CLR_BORDER with no fringe. */
+  pill_capsule(dc, badge, pill_fill, CLR_BORDER);
   int dot_cy = (badge.top + badge.bottom) / 2;
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
@@ -2745,6 +2807,26 @@ static int logical_entry_at(const int *starts, int nstarts, int idx) {
   return ans + 1;
 }
 
+/* 1-based logical entry containing the caret (or the active run line). Shared
+   by the gutter painter and its change-detection signature so both agree. */
+static int active_logical_entry(void) {
+  if (A.running && A.active_line > 0) return A.active_line;
+  if (!A.text) return 1;
+  DWORD sel = (DWORD)SendMessageW(A.text, EM_GETSEL, 0, 0);
+  int caret = (int)LOWORD(sel);
+  int len = GetWindowTextLengthW(A.text);
+  if (len <= 0) return 1;
+  wchar_t *buf = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
+  if (!buf) return 1;
+  GetWindowTextW(A.text, buf, len + 1);
+  int entry = 1;
+  for (int i = 0; i < len && i < caret; i++) {
+    if (buf[i] == L'\n') entry++;
+  }
+  free(buf);
+  return entry;
+}
+
 /* Draw the 2px active-entry bar centered on the glyph box of any visible row
    of that entry, including wrapped continuation rows. */
 static void draw_gutter_active_bar(HDC dc, RECT item, int y,
@@ -2811,18 +2893,7 @@ static void draw_line_numbers(HDC dc, RECT item) {
     }
   }
 
-  int hl_logical = 0;
-  if (A.running && A.active_line > 0) {
-    hl_logical = A.active_line;
-  } else if (A.text) {
-    DWORD sel = (DWORD)SendMessageW(A.text, EM_GETSEL, 0, 0);
-    int caret = (int)LOWORD(sel);
-    if (starts) {
-      hl_logical = logical_entry_at(starts, nstarts, caret);
-    } else {
-      hl_logical = (int)SendMessageW(A.text, EM_LINEFROMCHAR, (WPARAM)caret, 0) + 1;
-    }
-  }
+  int hl_logical = active_logical_entry();
 
   for (int i = 0; first + i < count; i++) {
     int idx = (int)SendMessageW(A.text, EM_LINEINDEX, first + i, 0);
@@ -2866,6 +2937,54 @@ static void draw_line_numbers(HDC dc, RECT item) {
   free(buf); free(starts); free(blank);
   SelectObject(dc, of);
 }
+
+/* Double-buffered gutter. The offscreen bitmap is rebuilt only when the
+   visible row range, active logical entry, gutter width, or focus tint changes;
+   ordinary typing just blits the cached pixels, so numbers/dots never jitter. */
+static void paint_gutter_buffered(LPDRAWITEMSTRUCT d) {
+  RECT r = d->rcItem;
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  int first = (int)SendMessageW(A.text, EM_GETFIRSTVISIBLELINE, 0, 0);
+  int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
+  if (first < 0) first = 0;
+  int active = active_logical_entry();
+  int bar = ((GetFocus() == A.text) || A.running) ? 1 : 0;
+
+  BOOL need = !A.gutter_cache || A.gutter_cache_w != w ||
+      A.gutter_cache_h != h || A.gutter_sig_first != first ||
+      A.gutter_sig_count != count || A.gutter_sig_active != active ||
+      A.gutter_sig_w != A.gutter_w || A.gutter_sig_bar != bar;
+  if (need) {
+    if (!A.gutter_cache || A.gutter_cache_w != w || A.gutter_cache_h != h) {
+      if (A.gutter_cache) DeleteObject(A.gutter_cache);
+      A.gutter_cache = CreateCompatibleBitmap(d->hDC, w, h);
+      A.gutter_cache_w = w;
+      A.gutter_cache_h = h;
+    }
+    if (A.gutter_cache) {
+      HDC mem = CreateCompatibleDC(d->hDC);
+      HGDIOBJ old = SelectObject(mem, A.gutter_cache);
+      RECT mr = { 0, 0, w, h };
+      fill_rect(mem, mr, A.b_panel);
+      draw_line_numbers(mem, mr);
+      SelectObject(mem, old);
+      DeleteDC(mem);
+      A.gutter_sig_first = first;
+      A.gutter_sig_count = count;
+      A.gutter_sig_active = active;
+      A.gutter_sig_w = A.gutter_w;
+      A.gutter_sig_bar = bar;
+    }
+  }
+  if (A.gutter_cache) {
+    HDC mem = CreateCompatibleDC(d->hDC);
+    HGDIOBJ old = SelectObject(mem, A.gutter_cache);
+    BitBlt(d->hDC, r.left, r.top, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+  }
+}
 /* ---------- owner draw ---------- */
 static void draw_item(LPDRAWITEMSTRUCT d) {
   HDC dc = d->hDC;
@@ -2898,8 +3017,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   }
 
   if (d->CtlID == ID_GUTTER) {
-    fill_rect(dc, d->rcItem, A.b_panel);
-    draw_line_numbers(dc, d->rcItem);
+    paint_gutter_buffered(d);
     return;
   }
 
@@ -7369,6 +7487,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           /* Logical line/entry changed: repaint only the gutter. */
           InvalidateRect(A.gutter, NULL, FALSE);
         }
+        /* Characters / Words / Lines live on the pool button only: refresh that
+           label in place, never re-layout the card or any dropdown. */
+        if (A.btn_pool) InvalidateRect(A.btn_pool, NULL, FALSE);
         pool_touch();
         /* No ES_AUTOHSCROLL: wrapped text should never ghost-scroll off-screen. */
         SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
@@ -7830,6 +7951,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       }
       free(g_pools);
       g_pools = NULL;
+      if (A.gutter_cache) { DeleteObject(A.gutter_cache); A.gutter_cache = NULL; }
       HBRUSH brushes[] = { A.b_bg, A.b_panel, A.b_panel2, A.b_edit, A.b_accent,
                            A.b_accent_soft, A.b_accent_press, A.b_danger_bg,
                            A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft };
