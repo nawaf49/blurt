@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.46"
+#define APP_VERSION    L"v1.11.47"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -481,13 +481,26 @@ static BOOL ss_begin(SsCanvas *c, HDC dc, RECT r, int scale) {
   return TRUE;
 }
 
-static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF fill,
-    COLORREF edge) {
+/* GDI-only fallback. The 1px pen is inset by one whole pixel (the closest
+   non-fractional match to 0.5px) so its centre and the rounded corners stay
+   inside the widget rect instead of being clipped by the child clip region. */
+static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF backdrop,
+    COLORREF fill, COLORREF edge) {
+  HBRUSH bg = CreateSolidBrush(backdrop);
+  FillRect(dc, &r, bg);
+  DeleteObject(bg);
+  RECT ir = { r.left, r.top, r.right - 1, r.bottom - 1 };
+  int w = ir.right - ir.left, h = ir.bottom - ir.top;
+  if (w <= 0 || h <= 0) return;
+  int d = radius * 2 - 2;
+  if (d > w) d = w;
+  if (d > h) d = h;
+  if (d < 1) d = 1;
   HBRUSH b = CreateSolidBrush(fill);
   HPEN p = CreatePen(PS_SOLID, 1, edge);
   HGDIOBJ ob = SelectObject(dc, b);
   HGDIOBJ op = SelectObject(dc, p);
-  RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+  RoundRect(dc, ir.left, ir.top, ir.right, ir.bottom, d, d);
   SelectObject(dc, op);
   SelectObject(dc, ob);
   DeleteObject(p);
@@ -510,11 +523,14 @@ static void aa_widget(HDC dc, RECT r, int radius, COLORREF backdrop,
   bi.bmiHeader.biCompression = BI_RGB;
   void *bits = NULL;
   HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-  if (!bmp) { round_panel_fallback(dc, r, radius, fill, edge); return; }
+  if (!bmp) {
+    round_panel_fallback(dc, r, radius, backdrop, fill, edge);
+    return;
+  }
   HDC mem = CreateCompatibleDC(dc);
   if (!mem) {
     DeleteObject(bmp);
-    round_panel_fallback(dc, r, radius, fill, edge);
+    round_panel_fallback(dc, r, radius, backdrop, fill, edge);
     return;
   }
   HGDIOBJ old = SelectObject(mem, bmp);
@@ -533,12 +549,15 @@ static void aa_widget(HDC dc, RECT r, int radius, COLORREF backdrop,
   RoundRect(mem, 0, 0, ww, hh, d, d);
   SelectObject(mem, op); SelectObject(mem, ob);
   DeleteObject(fp); DeleteObject(fb);
-  /* Final 1px stroke inset by half its scaled width: no halo or fringe. */
+  /* Final 1px stroke inset by half its scaled width. Shrink the inset path's
+     radius by that same inset so the outer curve matches the fill exactly and
+     the curved ends cannot clip or jag inside the widget/child clip rect. */
   int inset = scale / 2;
+  int stroke_d = d > scale ? d - scale : 1;
   HPEN ep = CreatePen(PS_SOLID, scale, edge);
   op = SelectObject(mem, ep);
   ob = SelectObject(mem, GetStockObject(HOLLOW_BRUSH));
-  RoundRect(mem, inset, inset, ww - inset, hh - inset, d, d);
+  RoundRect(mem, inset, inset, ww - inset, hh - inset, stroke_d, stroke_d);
   SelectObject(mem, ob); SelectObject(mem, op);
   DeleteObject(ep);
   int old_mode = SetStretchBltMode(dc, HALFTONE);
@@ -556,9 +575,12 @@ static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
   aa_widget(dc, r, radius, CLR_PANEL, fill, edge);
 }
 
-/* Status pill sits on the header background. */
+/* Idle/state pill: one AA capsule with an inset 0.5px / 1px CLR_BORDER stroke.
+   The old pill-border path (rect frame + separate curve) is gone; this is the
+   only paint path, so Idle is CLR_PANEL inside and CLR_BORDER at the rim. */
 static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
-  aa_widget(dc, r, (r.bottom - r.top) / 2, CLR_BG, fill, edge);
+  int radius = (r.bottom - r.top) / 2;
+  aa_widget(dc, r, radius, CLR_BG, fill, edge);
 }
 
 static void fill_circle(HDC dc, RECT r, COLORREF color) {
@@ -3064,9 +3086,8 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
 
   if (d->CtlID == ID_CLICKS) {
     BOOL hot = A.hover_ctl == ID_CLICKS;
-    /* Paint the card surface first so the rounded corners blend, then draw a
-       soft raised button that lights up on hover. */
-    fill_rect(dc, d->rcItem, A.b_panel);
+    /* AA surface supplies its own panel backdrop and inset stroke, so no
+       separate rectangular fill can leave a corner cutoff under the curve. */
     COLORREF fill = pressed ? mix_color(CLR_ACCENT_SOFT, CLR_BG, 45)
         : (hot ? CLR_ACCENT_SOFT : CLR_PANEL2);
     COLORREF edge = g_click_on ? CLR_ACCENT
@@ -3096,7 +3117,6 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         ((d->CtlID == ID_ORDER && choice_kind == 1) ||
          (d->CtlID == ID_TYPING && choice_kind == 2));
     BOOL hot = A.hover_ctl == (int)d->CtlID;
-    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2);
     COLORREF edge = (open || hot) ? CLR_ACCENT : CLR_BORDER;
     round_panel(dc, d->rcItem, S(6), fill, edge);
@@ -3126,7 +3146,6 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     int ui = stop ? A.autostop_unit : A.unit_index;
     if (ui < 0) ui = 0;
     if (ui > 5) ui = 5;
-    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     COLORREF fill = dim ? mix_color(CLR_PANEL2, CLR_PANEL, 50) : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
     round_panel(dc, d->rcItem, S(6), fill, dim ? mix_color(CLR_BORDER, CLR_BG, 40) : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
@@ -3157,7 +3176,6 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     BOOL active = d->CtlID == ID_HOT_START ? A.hot_start_ok
         : d->CtlID == ID_HOT_STOP ? A.hot_stop_ok
         : d->CtlID == ID_HOT_PAUSE ? A.hot_pause_ok : A.hot_resume_ok;
-    fill_rect(dc, d->rcItem, A.b_panel); /* prevent corner bleed */
     COLORREF edge = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : CLR_BORDER);
     COLORREF fill = capturing ? CLR_ACCENT_SOFT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
     round_panel(dc, d->rcItem, S(7), fill, edge);
@@ -3177,7 +3195,6 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   BOOL hot = A.hover_ctl == (int)d->CtlID;
   BOOL is_clear = (d->CtlID == ID_CLEAR);
   BOOL on_find = (d->CtlID == ID_FIND_PREV || d->CtlID == ID_FIND_NEXT || d->CtlID == ID_FIND_CLOSE);
-  fill_rect(dc, d->rcItem, on_find ? A.b_panel2 : A.b_panel); /* prevent corner bleed */
   COLORREF fill = capturing ? CLR_ACCENT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
   COLORREF border = capturing ? CLR_ACCENT : (hot ? (is_clear ? mix_color(CLR_BORDER, CLR_DANGER, 35) : CLR_ACCENT) : CLR_BORDER);
   COLORREF fg = capturing ? CLR_DARK : (is_clear && hot ? mix_color(CLR_TEXT, CLR_DANGER, 25) : CLR_TEXT);
