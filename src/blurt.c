@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.47"
+#define APP_VERSION    L"v1.11.48"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -1594,25 +1594,9 @@ static int gutter_width_for(HDC dc, int entries) {
   return w;
 }
 
-/* Reposition only the editor children when the gutter digit bucket changes.
-   No dropdown/card layout pass and no whole-window invalidation. */
-static void update_editor_gutter_layout(HDC dc) {
-  if (!A.text || !A.gutter) return;
-  int w = gutter_width_for(dc, A.gutter_entries);
-  if (w == A.gutter_w) return;
-  A.gutter_w = w;
-  int inset = S(3);
-  if (inset < 2) inset = 2;
-  set_rect(&A.rc_gutter, A.rc_editor.left + inset, A.rc_editor.top + inset,
-      A.rc_editor.left + w, A.rc_editor.bottom - inset);
-  set_rect(&A.rc_text, A.rc_editor.left + w + 1, A.rc_editor.top + inset,
-      A.rc_editor.right - inset, A.rc_editor.bottom - inset);
-  MoveWindow(A.gutter, A.rc_gutter.left, A.rc_gutter.top,
-      A.rc_gutter.right - A.rc_gutter.left, A.rc_gutter.bottom - A.rc_gutter.top, TRUE);
-  MoveWindow(A.text, A.rc_text.left, A.rc_text.top,
-      A.rc_text.right - A.rc_text.left, A.rc_text.bottom - A.rc_text.top, TRUE);
-  set_editor_margins();
-}
+/* Gutter width is set by layout() only. EN_CHANGE must never reposition the
+   EDIT control: MoveWindow/SetWindowPos there re-wraps the text and makes the
+   message-pool body visibly shake while typing, deleting or pasting. */
 
 /* Compute counters and gutter state only. Painting is the caller's choice so
    EN_CHANGE can avoid broad parent/child invalidations. */
@@ -1677,11 +1661,6 @@ static void update_count(void) {
   InvalidateRect(A.gutter, NULL, TRUE);
   InvalidateRect(A.btn_pool, NULL, FALSE);
   pool_touch();
-}
-
-static void update_scroll(void) {
-  sync_editor_scrollbar(FALSE);
-  InvalidateRect(A.gutter, NULL, TRUE);
 }
 
 /* ---------- resources ---------- */
@@ -2554,10 +2533,12 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
       return 0;
     }
   }
-  if (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP) {
+  /* WM_CHAR, WM_KEYDOWN and WM_VSCROLL belong to the EDIT control: pass them
+     through with no extra InvalidateRect/RedrawWindow after default rendering.
+     Only caret-settled notifications refresh the gutter, never the EDIT body. */
+  if (msg == WM_KEYUP || msg == WM_LBUTTONUP) {
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
-    if (A.gutter) InvalidateRect(A.gutter, NULL, TRUE);
-    InvalidateRect(hwnd, NULL, FALSE);
+    if (A.gutter) InvalidateRect(A.gutter, NULL, FALSE);
     return r;
   }
   if (msg == WM_ERASEBKGND) {
@@ -7470,17 +7451,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         int old_entries = A.gutter_entries;
         int old_active = A.gutter_active;
         int old_bucket = gutter_digit_bucket(A.gutter_entries);
-        /* Counters only: no layout pass, no parent/card/dropdown invalidation. */
+        /* Counters only. No SetWindowPos/MoveWindow, no parent or EDIT
+           InvalidateRect, and no EM_SCROLLCARET: the EDIT control owns its own
+           rendering, so repositioning or erasing it here makes the text shake. */
         compute_counts();
         history_schedule();
-        if (gutter_digit_bucket(A.gutter_entries) != old_bucket) {
-          HDC dc = GetDC(A.hwnd);
-          update_editor_gutter_layout(dc);
-          ReleaseDC(A.hwnd, dc);
-          InvalidateRect(A.gutter, NULL, FALSE);
-        } else if (A.gutter_entries != old_entries || A.gutter_active != old_active) {
-          /* Logical line/entry changed: repaint only the gutter. */
-          InvalidateRect(A.gutter, NULL, FALSE);
+        if (gutter_digit_bucket(A.gutter_entries) != old_bucket ||
+            A.gutter_entries != old_entries || A.gutter_active != old_active) {
+          if (A.gutter) InvalidateRect(A.gutter, NULL, FALSE);
         }
         /* Live counters: refresh only the stats readout, and only when its
            formatted string actually changed. No parent/card/dropdown repaint
@@ -7496,11 +7474,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           }
         }
         pool_touch();
-        /* No ES_AUTOHSCROLL: wrapped text should never ghost-scroll off-screen. */
-        SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
         break;
       }
-      if (id == ID_TEXT && code == EN_VSCROLL) { update_scroll(); break; }
+      if (id == ID_TEXT && code == EN_VSCROLL) {
+        /* Scrolling cannot change line count, so only the gutter needs repaint. */
+        if (A.gutter) InvalidateRect(A.gutter, NULL, FALSE);
+        break;
+      }
       if (id == ID_LOOPS && code == EN_CHANGE) {
         wchar_t buf[16];
         if (A.syncing_loops) break;
