@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.51"
+#define APP_VERSION    L"v1.11.52"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -341,14 +341,64 @@ static HFONT make_font(int pt, int weight, const wchar_t *face) {
 
 static void fill_rect(HDC dc, RECT r, HBRUSH b) { FillRect(dc, &r, b); }
 
+/* AA 1px inset border only (no fill). Used for controls that paint/fill
+   themselves (e.g. Win32 EDIT backgrounds) but still need a crisp border. */
+static void aa_border(HDC dc, RECT r, int radius, COLORREF edge) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  const int scale = 4;
+  HDC mem = CreateCompatibleDC(dc);
+  BITMAPINFO bi;
+  ZeroMemory(&bi, sizeof(bi));
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = w * scale;
+  bi.bmiHeader.biHeight = -(h * scale);
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void *bits = NULL;
+  HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+  if (!mem || !bmp || !bits) {
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    HPEN pen = CreatePen(PS_SOLID, 1, edge);
+    HGDIOBJ op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(pen);
+    return;
+  }
+  HGDIOBJ old = SelectObject(mem, bmp);
+  /* Transparent key background (magenta) so only the stroke is blitted. */
+  COLORREF key = RGB(255, 0, 255);
+  RECT full = { 0, 0, w * scale, h * scale };
+  HBRUSH kb = CreateSolidBrush(key);
+  FillRect(mem, &full, kb);
+  DeleteObject(kb);
+  int d = radius * 2 * scale;
+  if (d > w * scale) d = w * scale;
+  if (d > h * scale) d = h * scale;
+  if (d < scale * 2) d = scale * 2;
+  HPEN ep = CreatePen(PS_SOLID, scale, edge);
+  HGDIOBJ op = SelectObject(mem, ep);
+  HGDIOBJ ob = SelectObject(mem, GetStockObject(HOLLOW_BRUSH));
+  int inset = scale / 2;
+  int stroke_d = d > scale ? d - scale : 1;
+  RoundRect(mem, inset, inset, w * scale - inset, h * scale - inset, stroke_d, stroke_d);
+  SelectObject(mem, ob); SelectObject(mem, op);
+  DeleteObject(ep);
+  int old_mode = SetStretchBltMode(dc, HALFTONE);
+  SetBrushOrgEx(dc, 0, 0, NULL);
+  TransparentBlt(dc, r.left, r.top, w, h, mem, 0, 0, w * scale, h * scale, key);
+  SetStretchBltMode(dc, old_mode);
+  SelectObject(mem, old);
+  DeleteObject(bmp);
+  DeleteDC(mem);
+}
+
 static void flat_frame(HDC dc, RECT r, COLORREF color) {
-  HPEN pen = CreatePen(PS_SOLID, 1, color);
-  HGDIOBJ op = SelectObject(dc, pen);
-  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-  Rectangle(dc, r.left, r.top, r.right, r.bottom);
-  SelectObject(dc, ob);
-  SelectObject(dc, op);
-  DeleteObject(pen);
+  /* Back-compat name used by older call sites; render as crisp AA border. */
+  aa_border(dc, r, S(4), color);
 }
 
 static void hline(HDC dc, int x, int y, int width, COLORREF color) {
@@ -1623,15 +1673,14 @@ static void nav_stop(void) {
 
 static void nav_tick(void) {
   if (A.nav_dir < 0) { nav_stop(); return; }
-  DWORD now = GetTickCount();
-  if (A.nav_next_tick != 0 && (long)(now - A.nav_next_tick) < 0) return;
   nav_step(A.nav_dir);
-  int delay = 90;
-  if (A.nav_stage == 0) delay = 350;
-  else if (A.nav_stage == 1) delay = 90;
+  /* Hold-to-accelerate: immediate first step already happened on mouse-down;
+     repeat starts with no intentional delay, then ramps. */
+  int delay = 18;
+  if (A.nav_stage <= 1) delay = 90;
   else if (A.nav_stage == 2) delay = 45;
   else delay = 18;
-  if (A.nav_stage < 3) A.nav_stage++;
+  if (A.nav_stage < 4) A.nav_stage++;
   A.nav_next_tick = GetTickCount() + (DWORD)delay;
   SetTimer(A.hwnd, 6, (UINT)delay, NULL);
 }
@@ -1644,10 +1693,10 @@ static void nav_start(int dir) {
   A.nav_capture = TRUE;
   SetCapture(A.hwnd);
   if (A.text && GetFocus() != A.text) SetFocus(A.text);
-  nav_step(dir); /* immediate first step */
+  nav_step(dir); /* immediate step, zero delay */
   A.nav_stage = 1;
-  A.nav_next_tick = GetTickCount() + 350;
-  SetTimer(A.hwnd, 6, 350, NULL);
+  A.nav_next_tick = GetTickCount();
+  SetTimer(A.hwnd, 6, 1, NULL); /* start repeating immediately */
   {
     HWND h = nav_button_hwnd(dir);
     if (h) InvalidateRect(h, NULL, TRUE);
@@ -2866,16 +2915,9 @@ static void draw_gutter_active_bar(HDC dc, RECT item, int y,
   int gh = sz.cy > 0 ? sz.cy : S(14);
   int gy = y + ((S(18) - gh) / 2);
   RECT br = { item.left + S(2), gy, item.left + S(2) + S(2), gy + gh };
-  HBRUSH bb = CreateSolidBrush(bar);
-  HPEN bp = CreatePen(PS_SOLID, 1, bar);
-  HGDIOBJ ob = SelectObject(dc, bb);
-  HGDIOBJ op = SelectObject(dc, bp);
-  RoundRect(dc, br.left, br.top, br.right, br.bottom, S(2), S(2));
-  SelectObject(dc, op);
-  SelectObject(dc, ob);
+  /* Small AA rounded bar for consistent crisp edges. */
+  aa_widget(dc, br, S(1), CLR_PANEL, bar, bar);
   SelectObject(dc, ofm);
-  DeleteObject(bp);
-  DeleteObject(bb);
 }
 
 static void draw_line_numbers(HDC dc, RECT item) {
@@ -4540,8 +4582,8 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
     HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
     int mx = (dup.left + dup.right) / 2;
     int my = (dup.top + dup.bottom) / 2;
-    Rectangle(dc, mx - S(4), my - S(2), mx + S(2), my + S(4));
-    Rectangle(dc, mx - S(1), my - S(4), mx + S(5), my + S(2));
+    RoundRect(dc, mx - S(4), my - S(2), mx + S(2), my + S(4), S(2), S(2));
+    RoundRect(dc, mx - S(1), my - S(4), mx + S(5), my + S(2), S(2), S(2));
     SelectObject(dc, ob);
     SelectObject(dc, op);
     DeleteObject(pen);

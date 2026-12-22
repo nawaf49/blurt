@@ -21,7 +21,7 @@ cl /nologo /O2 /MT /W3 /utf-8 /DUNICODE /D_UNICODE ^
   src\blurt.c build\resource.res /Fo:build\ ^
   /link /SUBSYSTEM:WINDOWS /OUT:build\Blurt.exe ^
   user32.lib gdi32.lib comctl32.lib dwmapi.lib uxtheme.lib winhttp.lib comdlg32.lib ^
-  shell32.lib ole32.lib uuid.lib advapi32.lib
+  shell32.lib ole32.lib uuid.lib advapi32.lib msimg32.lib
 if errorlevel 1 exit /b 1
 
 echo built build\Blurt.exe
