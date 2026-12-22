@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.49"
+#define APP_VERSION    L"v1.11.50"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -222,7 +222,6 @@ static wchar_t confirm_title[96], confirm_body[320], confirm_accept[32];
 static BOOL confirm_danger;
 
 /* Hover tooltips removed intentionally (usage details live in README). */
-static BOOL g_title_hover;
 
 static Pool *g_pools;
 static int g_pool_count, g_pool_cap, g_pool_index, g_next_pool_id = 1;
@@ -371,34 +370,6 @@ static int text_w(HDC dc, HFONT f, const wchar_t *s) {
   GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
   SelectObject(dc, of);
   return sz.cx;
-}
-
-static int text_w_track(HDC dc, HFONT f, const wchar_t *s, int extra) {
-  HGDIOBJ of = SelectObject(dc, f);
-  int old = SetTextCharacterExtra(dc, extra);
-  SIZE sz = {0, 0};
-  GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
-  SetTextCharacterExtra(dc, old);
-  SelectObject(dc, of);
-  return sz.cx;
-}
-
-/* Optical centre of a single line's capital letters. DT_VCENTER centres the
-   font's full line box, which sits lower than the caps because of descent
-   and internal leading. Deriving the baseline and cap height from the text
-   metrics keeps the pill on the same visual line as the wordmark. */
-static int text_cap_center(HDC dc, HFONT f, int top, int height,
-    const wchar_t *s) {
-  (void)s;
-  HGDIOBJ of = SelectObject(dc, f);
-  TEXTMETRICW tm;
-  GetTextMetricsW(dc, &tm);
-  int text_top = top + (height - (int)tm.tmHeight) / 2;
-  int baseline = text_top + (int)tm.tmAscent;
-  int cap = (int)tm.tmAscent - (int)tm.tmInternalLeading;
-  if (cap < S(6)) cap = (int)tm.tmAscent;
-  SelectObject(dc, of);
-  return baseline - (cap + 1) / 2;
 }
 
 static COLORREF tone_color(int tone) {
@@ -576,8 +547,7 @@ static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
 }
 
 /* Idle/state pill: one AA capsule with an inset 0.5px / 1px CLR_BORDER stroke.
-   The old pill-border path (rect frame + separate curve) is gone; this is the
-   only paint path, so Idle is CLR_PANEL inside and CLR_BORDER at the rim. */
+   Drawn once via aa_widget so rounded ends never clip or double-step. */
 static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
   int radius = (r.bottom - r.top) / 2;
   aa_widget(dc, r, radius, CLR_BG, fill, edge);
@@ -607,60 +577,6 @@ static void fill_circle(HDC dc, RECT r, COLORREF color) {
   DeleteObject(p);
   DeleteObject(b);
   ss_end(&c);
-}
-
-/* The wordmark is plain text: heavy, tightly tracked and filled with a crisp
-   blue-to-white accent gradient. Drawing it through the supersampling canvas
-   keeps the glyph edges smooth at every display scale. */
-static void draw_wordmark(HDC dc, RECT r, HFONT f, int extra, BOOL hover) {
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  SsCanvas c;
-  BOOL ss = ss_begin(&c, dc, r, 4);
-  HDC target = ss ? c.mem : dc;
-  int s = ss ? c.scale : 1;
-  HFONT use = f;
-  LOGFONTW lf;
-  if (ss && GetObjectW(f, sizeof(lf), &lf)) {
-    lf.lfHeight *= s;
-    lf.lfWidth *= s;
-    use = CreateFontIndirectW(&lf);
-  }
-  if (!use) use = f;
-
-  HGDIOBJ of = SelectObject(target, use);
-  int old_extra = SetTextCharacterExtra(target, extra * s);
-  SetBkMode(target, TRANSPARENT);
-  TEXTMETRICW tm;
-  GetTextMetricsW(target, &tm);
-  int text_top = (h * s - (int)tm.tmHeight) / 2;
-  if (text_top < 0) text_top = 0;
-
-  int saved = SaveDC(target);
-  BeginPath(target);
-  TextOutW(target, 0, text_top, APP_NAME, (int)wcslen(APP_NAME));
-  EndPath(target);
-
-  /* Crisp white-to-blue brand treatment (no animation; repaints instantly).
-     Hover lifts the whole mark brighter for an obvious link affordance. */
-  COLORREF top = hover ? CLR_TEXT : RGB(244, 248, 255);
-  COLORREF bottom = hover ? mix_color(CLR_ACCENT, CLR_TEXT, 45)
-                          : CLR_ACCENT;
-  int gh = (int)tm.tmHeight;
-  if (SelectClipPath(target, RGN_AND)) {
-    for (int y = 0; y < gh; y++) {
-      int pct = gh > 1 ? y * 100 / (gh - 1) : 0;
-      RECT row = { 0, text_top + y, w * s, text_top + y + 1 };
-      HBRUSH b = CreateSolidBrush(mix_color(top, bottom, pct));
-      FillRect(target, &row, b);
-      DeleteObject(b);
-    }
-  }
-  RestoreDC(target, saved);
-  SetTextCharacterExtra(target, old_extra);
-  SelectObject(target, of);
-  if (use != f) DeleteObject(use);
-  if (ss) ss_end(&c);
 }
 
 static COLORREF status_color(int tone) {
@@ -2068,13 +1984,14 @@ static void layout(void) {
   int gap2 = S(6);
   int stop_val_w = A.compact ? S(34) : S(38);
   int row4_gap = A.compact ? S(4) : S(6);
-  int row2_w = order_w + type_w + gap2;
+  /* Row 2 now carries order, typing mode and Click steps together. */
+  int row2_w = order_w + type_w + click_w + 2 * gap2;
   /* Five toggles share one row; size the panel so none of them can collide. */
   int toggle_row_w = jit_w + shift_w + focus_w + startup_w + tray_w + gap2 * 4;
   int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
       row4_gap + unit_w + S(8) + stop_val_w + S(8) + msgs_w;
-  /* Row 4 includes the Click steps button - do not clip it on the right. */
-  int row4_w = click_w + S(18) + autostop_w;
+  /* Row 4 is Auto-stop only now that Click steps moved up to row 2. */
+  int row4_w = autostop_w;
   /* Minimum width every control needs, measured in the fonts we draw with. */
   int min_left_w = field_w + second_offset + field_w + unit_gap + unit_w;
   if (min_left_w < row2_w) min_left_w = row2_w;
@@ -2203,19 +2120,24 @@ static void layout(void) {
       chk_w, field_h, TRUE);
 
   int ry = fy + field_h + row_gap;
-  /* Row 2 holds only the two dropdowns; distribute slack with a sane cap. */
-  int row2_spare = panel_w - (order_w + type_w);
+  /* Row 2 holds order, typing mode and Click steps together; distribute slack
+     with a sane cap so all three fit without clashing at any DPI/width. */
+  int row2_spare = panel_w - (order_w + type_w + click_w);
   int row2_gap = gap2;
-  if (row2_spare > gap2) row2_gap = row2_spare / 2;
-  if (row2_gap > gap2 + S(28)) row2_gap = gap2 + S(28);
+  if (row2_spare > 2 * gap2) row2_gap = row2_spare / 2;
+  if (row2_gap > gap2 + S(20)) row2_gap = gap2 + S(20);
   set_rect(&A.rc_order, A.rc_msg.left, ry,
       A.rc_msg.left + order_w, ry + field_h);
   set_rect(&A.rc_typing, A.rc_order.right + row2_gap, ry,
       A.rc_order.right + row2_gap + type_w, ry + field_h);
+  set_rect(&A.rc_clicks, A.rc_typing.right + row2_gap, ry,
+      A.rc_typing.right + row2_gap + click_w, ry + field_h);
   MoveWindow(A.btn_order, A.rc_order.left, A.rc_order.top,
       A.rc_order.right - A.rc_order.left, A.rc_order.bottom - A.rc_order.top, TRUE);
   MoveWindow(A.btn_typing, A.rc_typing.left, A.rc_typing.top,
       A.rc_typing.right - A.rc_typing.left, A.rc_typing.bottom - A.rc_typing.top, TRUE);
+  MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
+      A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
 
   int ry2 = ry + field_h + row_gap;
   int tray_w2 = tray_w;
@@ -2245,16 +2167,9 @@ static void layout(void) {
       A.rc_tray.right - A.rc_tray.left, A.rc_tray.bottom - A.rc_tray.top, TRUE);
 
   int ry3 = ry2 + field_h + row_gap;
-  /* Row 4: Click steps + Auto-stop controls, cleanly spaced. */
-  int click_w2 = click_w;
-  set_rect(&A.rc_clicks, A.rc_msg.left, ry3,
-      A.rc_msg.left + click_w2, ry3 + field_h);
-  MoveWindow(A.btn_clicks, A.rc_clicks.left, A.rc_clicks.top,
-      A.rc_clicks.right - A.rc_clicks.left, A.rc_clicks.bottom - A.rc_clicks.top, TRUE);
-
-  int auto_x = A.rc_clicks.right + S(18);
-  set_rect(&A.rc_autostop, auto_x, ry3,
-      auto_x + auto_w, ry3 + field_h);
+  /* Row 4: Auto-stop controls only (Click steps moved up to row 2). */
+  set_rect(&A.rc_autostop, A.rc_msg.left, ry3,
+      A.rc_msg.left + auto_w, ry3 + field_h);
   int mins_x = A.rc_autostop.right + S(8) + after_w + row4_gap;
   set_rect(&A.rc_stop_mins, mins_x, ry3, mins_x + stop_val_w, ry3 + field_h);
   int stop_unit_x = A.rc_stop_mins.right + row4_gap;
@@ -2561,25 +2476,10 @@ static void paint(HDC dc, RECT client) {
   int sep = A.compact ? S(6) : S(8);
   fill_rect(dc, client, brush_bg());
 
-  int title_x = A.rc_header.left;
-  int title_track = -S(1);
-  int title_w = text_w_track(dc, A.f_title, APP_NAME, title_track);
-  RECT title = { title_x, A.rc_header.top, title_x + title_w,
-                 A.rc_header.bottom };
-  A.rc_title = title;
-  A.rc_logo = title;
-  int cap_center = text_cap_center(dc, A.f_title, title.top,
-      title.bottom - title.top, APP_NAME);
-  draw_wordmark(dc, title, A.f_title, title_track, g_title_hover);
-
-  int ver_w = text_w(dc, A.f_sub, APP_VERSION);
-  RECT ver = A.rc_header;
-  /* Keep a real right margin so the version never clips (e.g. v1.11.30). */
-  ver.left = A.rc_header.right - ver_w - S(8);
-  ver.right = A.rc_header.right - S(2);
-  A.rc_version = ver;
-  draw_str(dc, APP_VERSION, ver, A.f_sub, CLR_FAINT,
-      DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+  /* Header: no wordmark and no version label. The live status pill sits at the
+     right where the version text used to be. */
+  SetRectEmpty(&A.rc_title);
+  SetRectEmpty(&A.rc_logo);
 
   wchar_t state_label[96];
   if (A.running && !A.paused && A.run_pass > 0 && A.run_line_total > 0) {
@@ -2593,49 +2493,52 @@ static void paint(HDC dc, RECT client) {
     StringCchCopyW(state_label, 96, A.state);
   }
 
-  /* A compact status pill centered on the wordmark's cap height. The capsule
-     is anti-aliased with an inset 1px border; Idle uses card fill/border. */
+  /* One AA capsule with a CLR_PANEL fill and inset CLR_BORDER stroke from the
+     shared widget helper. The 0.5px inset is inside aa_widget, so the curved
+     ends cannot clip or double-step at any DPI. */
   int pill_h = A.compact ? S(19) : S(22);
-  int pill_top = cap_center - pill_h / 2;
+  int pill_top = A.rc_header.top +
+      (A.rc_header.bottom - A.rc_header.top - pill_h) / 2;
   if (pill_top < A.rc_header.top + S(3)) pill_top = A.rc_header.top + S(3);
   if (pill_top + pill_h > A.rc_header.bottom - S(3))
     pill_top = A.rc_header.bottom - S(3) - pill_h;
   int pill_pad = S(10), dot_d = S(6), dot_gap = S(7), pill_pad_r = S(12);
-  int badge_x = A.rc_title.right + S(11);
-  int badge_limit = ver.left - S(8);
+  int max_pill_w = (A.rc_header.right - A.rc_header.left) - S(8);
   int badge_w = pill_pad + dot_d + dot_gap +
       text_w(dc, A.f_chip, state_label) + pill_pad_r;
-  if (badge_x + badge_w > badge_limit) badge_w = badge_limit - badge_x;
+  if (badge_w > max_pill_w) badge_w = max_pill_w;
   if (badge_w < S(52)) badge_w = S(52);
-  RECT badge = { badge_x, pill_top, badge_x + badge_w, pill_top + pill_h };
+  if (badge_w > max_pill_w) badge_w = max_pill_w;
+  int badge_right = A.rc_header.right - S(2);
+  int badge_x = badge_right - badge_w;
+  if (badge_x < A.rc_header.left + S(2)) {
+    badge_x = A.rc_header.left + S(2);
+    badge_w = badge_right - badge_x;
+  }
+  RECT badge = { badge_x, pill_top, badge_right, pill_top + pill_h };
   A.rc_badge = badge;
+  /* Keep the old version hotspot as the About popup anchor/click target. */
+  A.rc_version = badge;
 
-  COLORREF pill_fill, pill_ink, pill_dot;
+  COLORREF pill_ink, pill_dot;
   if (A.state_tone == TONE_OK) {
-    pill_fill = mix_color(CLR_PANEL, CLR_OK, 16);
     pill_ink = mix_color(CLR_TEXT, CLR_OK, 30);
     pill_dot = CLR_OK;
   } else if (A.state_tone == TONE_WARN) {
-    pill_fill = mix_color(CLR_PANEL, CLR_WARN, 16);
     pill_ink = mix_color(CLR_TEXT, CLR_WARN, 30);
     pill_dot = CLR_WARN;
   } else if (A.state_tone == TONE_ERROR) {
-    pill_fill = mix_color(CLR_PANEL, CLR_DANGER, 16);
     pill_ink = mix_color(CLR_TEXT, CLR_DANGER, 28);
     pill_dot = CLR_DANGER;
   } else if (A.state_tone == TONE_BUSY) {
     COLORREF violet = RGB(167, 160, 245);
-    pill_fill = mix_color(CLR_PANEL, violet, 16);
     pill_ink = mix_color(CLR_TEXT, violet, 30);
     pill_dot = violet;
   } else {
-    pill_fill = CLR_PANEL;
     pill_ink = mix_color(CLR_TEXT, CLR_MUTED, 35);
     pill_dot = mix_color(CLR_MUTED, CLR_TEXT, 25);
   }
-  /* Anti-aliased capsule: flat header background under a 4x supersampled
-     fill + 1px stroke, so Idle is exactly CLR_PANEL/CLR_BORDER with no fringe. */
-  pill_capsule(dc, badge, pill_fill, CLR_BORDER);
+  pill_capsule(dc, badge, CLR_PANEL, CLR_BORDER);
   int dot_cy = (badge.top + badge.bottom) / 2;
   RECT pill_dot_rc = { badge.left + pill_pad, dot_cy - dot_d / 2,
                        badge.left + pill_pad + dot_d,
@@ -7744,34 +7647,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       commit_hotkey(A.capture, vk);
       return 0;
     }
-    case WM_MOUSEMOVE: {
-      POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-
-      BOOL over_title = PtInRect(&A.rc_title, pt) != 0 ||
-          PtInRect(&A.rc_logo, pt) != 0;
-      if (over_title != g_title_hover) {
-        g_title_hover = over_title;
-        InvalidateRect(hwnd, &A.rc_header, FALSE);
-      }
-      const wchar_t *text = NULL;
-      RECT anchor = { 0, 0, 0, 0 };
-      (void)pt;
-      break;
-    }
+    case WM_MOUSEMOVE:
     case WM_MOUSELEAVE:
-
-      if (g_title_hover) {
-        g_title_hover = FALSE;
-        InvalidateRect(hwnd, &A.rc_header, FALSE);
-      }
       break;
     case WM_SETCURSOR: {
       POINT pt;
       GetCursorPos(&pt);
       ScreenToClient(hwnd, &pt);
-      if (PtInRect(&A.rc_version, pt) || PtInRect(&A.rc_title, pt) ||
-          PtInRect(&A.rc_logo, pt) ||
-          PtInRect(&A.rc_badge, pt)) {
+      if (PtInRect(&A.rc_version, pt)) {
         SetCursor(LoadCursorW(NULL, IDC_HAND));
         return TRUE;
       }
@@ -7779,11 +7662,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
     case WM_LBUTTONUP: {
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
-      if (PtInRect(&A.rc_title, pt) || PtInRect(&A.rc_logo, pt)) {
-        ShellExecuteW(NULL, L"open", GITHUB_URL, NULL, NULL, SW_SHOWNORMAL);
-        set_status(L"Opened Blurt on GitHub.", TONE_MUTED);
-        break;
-      }
       if (PtInRect(&A.rc_version, pt))
         toggle_about_popup();
       break;
