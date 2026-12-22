@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.50"
+#define APP_VERSION    L"v1.11.51"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -54,6 +54,7 @@ enum {
   ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME, ID_POOL,
   ID_ORDER, ID_TYPING, ID_JITTER, ID_SHIFT_ENTER, ID_FOCUS,
   ID_CLICKS, ID_STOP_UNIT,
+  ID_NAV_LEFT = 180, ID_NAV_UP, ID_NAV_DOWN, ID_NAV_RIGHT,
   ID_FIND = 200, ID_FIND_PREV, ID_FIND_NEXT, ID_FIND_CLOSE,
   ID_OPT_TRAY = 210, ID_OPT_AUTOSTOP = 213, ID_OPT_MINUTES, ID_OPT_MESSAGES, ID_OPT_STARTUP
 };
@@ -107,6 +108,7 @@ static const double UNIT_SECONDS[6] = {
 typedef struct {
   HWND hwnd, text, gutter, edit_loops, edit_seconds, chk_inf;
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import, btn_pool;
+  HWND btn_nav_left, btn_nav_up, btn_nav_down, btn_nav_right;
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
   HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_focus;
   HWND btn_clicks;
@@ -125,6 +127,7 @@ typedef struct {
   RECT rc_tray, rc_autostop, rc_stop_mins, rc_stop_unit, rc_stop_msgs;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
   RECT rc_msg_hint, rc_hot_hint, rc_hot_group, rc_hot_labels;
+  RECT rc_nav_left, rc_nav_up, rc_nav_down, rc_nav_right;
   int hover_ctl;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
   RECT rc_progress, rc_status, rc_header, rc_version, rc_boot;
@@ -153,6 +156,10 @@ typedef struct {
   wchar_t *hist[HIST_MAX], *redo[HIST_MAX], *hist_last;
   int hist_n, redo_n;
   BOOL hist_suspend;
+  int nav_dir;
+  BOOL nav_capture;
+  DWORD nav_next_tick;
+  int nav_stage;
   BOOL autostop_hit, quitting, tray_added;
   int run_pass, run_line_no, run_line_total, run_loops, active_line;
   volatile LONG64 run_sent;
@@ -292,6 +299,8 @@ static void session_stats_text(wchar_t *buf, int cch);
 static ULONGLONG session_active_now(void);
 static void layout(void);
 static void set_rect(RECT *r, int l, int t, int right, int bottom);
+static void compute_counts(void);
+static int active_logical_entry(void);
 static void tray_sync(void);
 static void tray_balloon(const wchar_t *title, const wchar_t *text, int kind);
 static void cue_event(int kind, const wchar_t *title, const wchar_t *text);
@@ -1516,6 +1525,135 @@ static int gutter_width_for(HDC dc, int entries) {
 
 /* Compute counters and gutter state only. Painting is the caller's choice so
    EN_CHANGE can avoid broad parent/child invalidations. */
+static int gutter_sig_entry(void) {
+  /* Used to gate gutter redraws: 0 = empty, else 1-based logical entry. */
+  return active_logical_entry();
+}
+
+static BOOL gutter_should_repaint(int old_entries, int old_active, int old_bucket) {
+  if (gutter_digit_bucket(A.gutter_entries) != old_bucket) return TRUE;
+  if (A.gutter_entries != old_entries) return TRUE;
+  if (A.gutter_active != old_active) return TRUE;
+  return FALSE;
+}
+
+static void nav_invalidate_gutter_if_needed(int old_entries, int old_active, int old_bucket) {
+  if (A.gutter && gutter_should_repaint(old_entries, old_active, old_bucket))
+    InvalidateRect(A.gutter, NULL, FALSE);
+}
+
+static void nav_refresh_gutter(void) {
+  int old_entries = A.gutter_entries;
+  int old_active = A.gutter_active;
+  int old_bucket = gutter_digit_bucket(A.gutter_entries);
+  compute_counts();
+  nav_invalidate_gutter_if_needed(old_entries, old_active, old_bucket);
+}
+
+static void nav_set_caret(int pos) {
+  if (!A.text) return;
+  int len = GetWindowTextLengthW(A.text);
+  if (pos < 0) pos = 0;
+  if (pos > len) pos = len;
+  SendMessageW(A.text, EM_SETSEL, (WPARAM)pos, (LPARAM)pos);
+  SendMessageW(A.text, EM_SCROLLCARET, 0, 0);
+  nav_refresh_gutter();
+}
+
+static void nav_step(int dir) {
+  if (!A.text || !IsWindow(A.text)) return;
+  int len = GetWindowTextLengthW(A.text);
+  DWORD sel_start = 0, sel_end = 0;
+  SendMessageW(A.text, EM_GETSEL, (WPARAM)&sel_start, (LPARAM)&sel_end);
+  int caret = (int)sel_end;
+  int start = (int)sel_start;
+  if (start < 0) start = 0;
+  if (caret < 0) caret = 0;
+  if (start > len) start = len;
+  if (caret > len) caret = len;
+
+  if (dir == 0 || dir == 3) { /* left / right */
+    int next = caret + (dir == 3 ? 1 : -1);
+    nav_set_caret(next);
+    return;
+  }
+
+  /* Up/down by visual line, preserve column. */
+  int line = (int)SendMessageW(A.text, EM_LINEFROMCHAR, (WPARAM)caret, 0);
+  int line_start = (int)SendMessageW(A.text, EM_LINEINDEX, line, 0);
+  if (line_start < 0) line_start = 0;
+  int col = caret - line_start;
+  if (col < 0) col = 0;
+  int target_line = line + (dir == 2 ? 1 : -1);
+  int line_count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0);
+  if (target_line < 0) { nav_set_caret(0); return; }
+  if (target_line >= line_count) { nav_set_caret(len); return; }
+  int target_start = (int)SendMessageW(A.text, EM_LINEINDEX, target_line, 0);
+  if (target_start < 0) target_start = 0;
+  int target_len = (int)SendMessageW(A.text, EM_LINELENGTH, (WPARAM)target_start, 0);
+  if (target_len < 0) target_len = 0;
+  int next = target_start + (col < target_len ? col : target_len);
+  nav_set_caret(next);
+}
+
+static HWND nav_button_hwnd(int dir) {
+  switch (dir) {
+    case 0: return A.btn_nav_left;
+    case 1: return A.btn_nav_up;
+    case 2: return A.btn_nav_down;
+    case 3: return A.btn_nav_right;
+    default: return NULL;
+  }
+}
+
+static void nav_stop(void) {
+  int old = A.nav_dir;
+  if (A.nav_dir < 0 && !A.nav_capture) return;
+  A.nav_dir = -1;
+  A.nav_capture = FALSE;
+  A.nav_stage = 0;
+  A.nav_next_tick = 0;
+  KillTimer(A.hwnd, 6);
+  if (GetCapture() == A.hwnd) ReleaseCapture();
+  {
+    HWND h = nav_button_hwnd(old);
+    if (h) InvalidateRect(h, NULL, TRUE);
+  }
+}
+
+static void nav_tick(void) {
+  if (A.nav_dir < 0) { nav_stop(); return; }
+  DWORD now = GetTickCount();
+  if (A.nav_next_tick != 0 && (long)(now - A.nav_next_tick) < 0) return;
+  nav_step(A.nav_dir);
+  int delay = 90;
+  if (A.nav_stage == 0) delay = 350;
+  else if (A.nav_stage == 1) delay = 90;
+  else if (A.nav_stage == 2) delay = 45;
+  else delay = 18;
+  if (A.nav_stage < 3) A.nav_stage++;
+  A.nav_next_tick = GetTickCount() + (DWORD)delay;
+  SetTimer(A.hwnd, 6, (UINT)delay, NULL);
+}
+
+static void nav_start(int dir) {
+  nav_stop();
+  A.nav_dir = dir;
+  A.nav_stage = 0;
+  A.nav_next_tick = 0;
+  A.nav_capture = TRUE;
+  SetCapture(A.hwnd);
+  if (A.text && GetFocus() != A.text) SetFocus(A.text);
+  nav_step(dir); /* immediate first step */
+  A.nav_stage = 1;
+  A.nav_next_tick = GetTickCount() + 350;
+  SetTimer(A.hwnd, 6, 350, NULL);
+  {
+    HWND h = nav_button_hwnd(dir);
+    if (h) InvalidateRect(h, NULL, TRUE);
+  }
+}
+
 static void compute_counts(void) {
   int len = A.text ? GetWindowTextLengthW(A.text) : 0;
   A.chars = len;
@@ -1650,6 +1788,10 @@ static void apply_fonts(void) {
   SendMessageW(A.btn_hot_pause, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.btn_hot_resume, WM_SETFONT, (WPARAM)A.f_button, TRUE);
   SendMessageW(A.btn_pool, WM_SETFONT, (WPARAM)A.f_body, TRUE);
+  SendMessageW(A.btn_nav_left, WM_SETFONT, (WPARAM)A.f_button, TRUE);
+  SendMessageW(A.btn_nav_up, WM_SETFONT, (WPARAM)A.f_button, TRUE);
+  SendMessageW(A.btn_nav_down, WM_SETFONT, (WPARAM)A.f_button, TRUE);
+  SendMessageW(A.btn_nav_right, WM_SETFONT, (WPARAM)A.f_button, TRUE);
 }
 
 static void rebuild_fonts(void) {
@@ -1802,11 +1944,23 @@ static void create_controls(HWND hwnd) {
 
   A.btn_pool = CreateWindowExW(0, L"BUTTON", L"Message Pool", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_POOL, inst, NULL);
+  A.btn_nav_left = CreateWindowExW(0, L"BUTTON", L"\x2190", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_NAV_LEFT, inst, NULL);
+  A.btn_nav_up = CreateWindowExW(0, L"BUTTON", L"\x2191", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_NAV_UP, inst, NULL);
+  A.btn_nav_down = CreateWindowExW(0, L"BUTTON", L"\x2193", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_NAV_DOWN, inst, NULL);
+  A.btn_nav_right = CreateWindowExW(0, L"BUTTON", L"\x2192", style,
+      0, 0, 10, 10, hwnd, (HMENU)ID_NAV_RIGHT, inst, NULL);
   SetWindowSubclass(A.btn_order, hover_btn_proc, ID_ORDER, 0);
   SetWindowSubclass(A.btn_typing, hover_btn_proc, ID_TYPING, 0);
   SetWindowSubclass(A.unit, hover_btn_proc, ID_UNIT, 0);
   SetWindowSubclass(A.stop_unit, hover_btn_proc, ID_STOP_UNIT, 0);
   SetWindowSubclass(A.btn_pool, hover_btn_proc, ID_POOL, 0);
+  SetWindowSubclass(A.btn_nav_left, hover_btn_proc, ID_NAV_LEFT, 0);
+  SetWindowSubclass(A.btn_nav_up, hover_btn_proc, ID_NAV_UP, 0);
+  SetWindowSubclass(A.btn_nav_down, hover_btn_proc, ID_NAV_DOWN, 0);
+  SetWindowSubclass(A.btn_nav_right, hover_btn_proc, ID_NAV_RIGHT, 0);
 
   A.btn_hot_start = CreateWindowExW(0, L"BUTTON", L"F8", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_HOT_START, inst, NULL);
@@ -1905,6 +2059,24 @@ static void layout(void) {
   int prog_h = S(4);
 
   set_rect(&A.rc_header, m, outer, W - m, outer + header_h);
+
+  /* Message-pool nav cluster (right side of header, left of status pill). */
+  {
+    int nav_h = toolbar_h - S(14); /* match toolbar button height */
+    int nav_w = A.compact ? S(28) : S(32);
+    int nav_gap = S(4);
+    int nav_y = A.rc_header.top + (header_h - nav_h) / 2;
+    int nav_right_edge = A.rc_header.right - S(2);
+    int nav_left_edge = nav_right_edge - (nav_w * 4 + nav_gap * 3);
+    set_rect(&A.rc_nav_left, nav_left_edge, nav_y, nav_left_edge + nav_w, nav_y + nav_h);
+    set_rect(&A.rc_nav_up, A.rc_nav_left.right + nav_gap, nav_y, A.rc_nav_left.right + nav_gap + nav_w, nav_y + nav_h);
+    set_rect(&A.rc_nav_down, A.rc_nav_up.right + nav_gap, nav_y, A.rc_nav_up.right + nav_gap + nav_w, nav_y + nav_h);
+    set_rect(&A.rc_nav_right, A.rc_nav_down.right + nav_gap, nav_y, A.rc_nav_down.right + nav_gap + nav_w, nav_y + nav_h);
+    MoveWindow(A.btn_nav_left, A.rc_nav_left.left, A.rc_nav_left.top, nav_w, nav_h, TRUE);
+    MoveWindow(A.btn_nav_up, A.rc_nav_up.left, A.rc_nav_up.top, nav_w, nav_h, TRUE);
+    MoveWindow(A.btn_nav_down, A.rc_nav_down.left, A.rc_nav_down.top, nav_w, nav_h, TRUE);
+    MoveWindow(A.btn_nav_right, A.rc_nav_right.left, A.rc_nav_right.top, nav_w, nav_h, TRUE);
+  }
 
   /* No gap: header row sits flush with the Message Pool card below. */
   int header_gap = 0;
@@ -2503,13 +2675,18 @@ static void paint(HDC dc, RECT client) {
   if (pill_top + pill_h > A.rc_header.bottom - S(3))
     pill_top = A.rc_header.bottom - S(3) - pill_h;
   int pill_pad = S(10), dot_d = S(6), dot_gap = S(7), pill_pad_r = S(12);
-  int max_pill_w = (A.rc_header.right - A.rc_header.left) - S(8);
+
+  /* Status pill sits left of the nav cluster (nav rects are set by layout()). */
+  int nav_anchor = A.rc_nav_left.left;
+  if (nav_anchor <= A.rc_header.left) nav_anchor = A.rc_header.right - S(2);
+  int max_pill_w = (nav_anchor - S(8)) - (A.rc_header.left + S(2));
+  if (max_pill_w < S(52)) max_pill_w = S(52);
   int badge_w = pill_pad + dot_d + dot_gap +
       text_w(dc, A.f_chip, state_label) + pill_pad_r;
   if (badge_w > max_pill_w) badge_w = max_pill_w;
   if (badge_w < S(52)) badge_w = S(52);
   if (badge_w > max_pill_w) badge_w = max_pill_w;
-  int badge_right = A.rc_header.right - S(2);
+  int badge_right = nav_anchor - S(8);
   int badge_x = badge_right - badge_w;
   if (badge_x < A.rc_header.left + S(2)) {
     badge_x = A.rc_header.left + S(2);
@@ -3074,6 +3251,21 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     return;
   }
 
+  if (d->CtlID == ID_NAV_LEFT || d->CtlID == ID_NAV_UP ||
+      d->CtlID == ID_NAV_DOWN || d->CtlID == ID_NAV_RIGHT) {
+    BOOL hot = A.hover_ctl == (int)d->CtlID;
+    BOOL pressed = (d->itemState & ODS_SELECTED) || (A.nav_dir == (int)d->CtlID - ID_NAV_LEFT && A.nav_capture);
+    COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18)
+        : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2);
+    COLORREF edge = (hot || pressed) ? CLR_ACCENT : CLR_BORDER;
+    aa_widget(dc, d->rcItem, S(6), CLR_BG, fill, edge);
+    wchar_t label[8];
+    GetWindowTextW(d->hwndItem, label, 8);
+    draw_str(dc, label, d->rcItem, A.f_button, pressed ? CLR_TEXT : (hot ? CLR_TEXT : CLR_MUTED),
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    return;
+  }
+
   if (d->CtlID == ID_HOT_START || d->CtlID == ID_HOT_STOP ||
       d->CtlID == ID_HOT_PAUSE || d->CtlID == ID_HOT_RESUME) {
     BOOL capturing = (A.capture == d->CtlID);
@@ -3129,7 +3321,29 @@ static LRESULT CALLBACK hover_btn_proc(HWND hwnd, UINT msg, WPARAM wp,
       A.hover_ctl = 0;
       InvalidateRect(hwnd, NULL, TRUE);
     }
+  } else if (msg == WM_LBUTTONDOWN) {
+    if (id >= (UINT_PTR)ID_NAV_LEFT && id <= (UINT_PTR)ID_NAV_RIGHT) {
+      /* Hold-to-repeat is handled by the main window capture/timer. */
+      nav_start((int)id - ID_NAV_LEFT);
+      return 0;
+    }
+  } else if (msg == WM_LBUTTONUP) {
+    if (id >= (UINT_PTR)ID_NAV_LEFT && id <= (UINT_PTR)ID_NAV_RIGHT) {
+      nav_stop();
+    }
+  } else if (msg == WM_CAPTURECHANGED) {
+    if (id >= (UINT_PTR)ID_NAV_LEFT && id <= (UINT_PTR)ID_NAV_RIGHT) {
+      /* nav_start() moves capture to the main window; ignore that handoff. */
+      if (!(A.nav_capture && GetCapture() == A.hwnd)) nav_stop();
+    }
+  } else if (msg == WM_KILLFOCUS) {
+    if (id >= (UINT_PTR)ID_NAV_LEFT && id <= (UINT_PTR)ID_NAV_RIGHT) {
+      HWND next = (HWND)wp;
+      /* Allow focus to move to the editor during an active nav hold. */
+      if (!(A.nav_capture && next == A.text)) nav_stop();
+    }
   } else if (msg == WM_NCDESTROY) {
+    if (id >= (UINT_PTR)ID_NAV_LEFT && id <= (UINT_PTR)ID_NAV_RIGHT) nav_stop();
     RemoveWindowSubclass(hwnd, hover_btn_proc, id);
   }
   return DefSubclassProc(hwnd, msg, wp, lp);
@@ -7248,6 +7462,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       A.dpi = GetDpiForWindow(hwnd);
       if (!A.dpi) A.dpi = 96;
       A.base_dpi = A.dpi;
+      A.nav_dir = -1;
       A.hot_start_vk = VK_F8;
       A.hot_stop_vk = VK_F9;
       A.hot_pause_vk = VK_F10;
@@ -7650,6 +7865,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_MOUSEMOVE:
     case WM_MOUSELEAVE:
       break;
+    case WM_CAPTURECHANGED:
+      nav_stop();
+      break;
+    case WM_KILLFOCUS:
+      nav_stop();
+      break;
     case WM_SETCURSOR: {
       POINT pt;
       GetCursorPos(&pt);
@@ -7661,6 +7882,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       break;
     }
     case WM_LBUTTONUP: {
+      nav_stop();
       POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
       if (PtInRect(&A.rc_version, pt))
         toggle_about_popup();
@@ -7762,6 +7984,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         history_capture();
       } else if (wParam == 4) {
         run_guard_tick();
+      } else if (wParam == 6) {
+        nav_tick();
       }
       break;
     case WM_APP_TRAY:
@@ -7794,6 +8018,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       KillTimer(hwnd, 3);
       KillTimer(hwnd, 4);
       KillTimer(hwnd, 5);
+      KillTimer(hwnd, 6);
+      nav_stop();
       close_unit_popup();
       close_pool_popup();
       close_choice_popup();
