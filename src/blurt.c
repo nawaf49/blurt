@@ -79,7 +79,7 @@ extern int WINAPI GdipDrawLine(GpGraphics *, GpPen *, REAL, REAL, REAL, REAL);
 extern int WINAPI GdipDrawLines(GpGraphics *, GpPen *, const GpPointF *, int);
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.55"
+#define APP_VERSION    L"v1.11.56"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -319,7 +319,8 @@ static int g_click_when; /* 0 = before run, 1 = each loop, 2 = each message */
 
 static HWND click_popup, click_x_edit, click_y_edit, click_delay_edit;
 static BOOL click_ready, click_capture_armed, click_capture_down;
-static int click_sel = -1, click_hover = -1, click_scroll;
+static int click_sel = -1, hot_id = -1, click_scroll;
+static BOOL click_tracking;
 static wchar_t click_notice[160];
 static int click_notice_tone;
 static RECT click_rc_list, click_rc_enable, click_rc_capture, click_rc_unit;
@@ -392,13 +393,18 @@ static BOOL is_our_window(HWND h);
 
 static int S(int v) { return MulDiv(v, A.dpi, 96); }
 
-static HFONT make_font(int pt, int weight, const wchar_t *face) {
-  /* Grayscale AA only: ClearType subpixel rendering fringes small muted text
-     on dark panels, especially when painted offscreen and BitBlt'd (pool
-     stats cache) or when a cached label moves relative to the pixel grid. */
+/* One DPI-aware font spec for the whole UI: regular 400 on controls/editor,
+   restrained medium 500 only on primary status and headers. Grayscale AA only
+   avoids ClearType subpixel color fringing on dark surfaces and offscreen
+   cached labels (Message Pool stats / lifetime telemetry). */
+#define BLURT_FONT_FACE    L"Segoe UI"
+#define BLURT_WEIGHT_REG   400
+#define BLURT_WEIGHT_MED   500
+
+static HFONT make_font(int pt, int weight) {
   return CreateFontW(-MulDiv(pt, A.dpi, 72), 0, 0, 0, weight, 0, 0, 0,
       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-      ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+      ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, BLURT_FONT_FACE);
 }
 
 static void fill_rect(HDC dc, RECT r, HBRUSH b) { FillRect(dc, &r, b); }
@@ -591,6 +597,7 @@ static void vline(HDC dc, int x, int y, int height, COLORREF color) {
 }
 
 static void draw_str(HDC dc, const wchar_t *s, RECT r, HFONT f, COLORREF c, UINT flags) {
+  if (!s || !s[0] || r.right <= r.left || r.bottom <= r.top) return;
   HGDIOBJ of = SelectObject(dc, f);
   SetTextColor(dc, c);
   SetBkMode(dc, TRANSPARENT);
@@ -1849,17 +1856,14 @@ static void init_brushes(void) {
 }
 
 static void init_fonts(void) {
-  /* The wordmark uses a heavier display weight so the brand reads clearly
-     without an icon. Other UI fonts stay on Segoe UI for consistency. */
-  A.f_title = make_font(18, 900, L"Segoe UI");
-  A.f_sub = make_font(9, FW_NORMAL, L"Segoe UI");
-  A.f_body = make_font(10, FW_NORMAL, L"Segoe UI");
-  A.f_chip = make_font(9, FW_SEMIBOLD, L"Segoe UI");
-  A.f_button = make_font(10, FW_NORMAL, L"Segoe UI");
-  A.f_mono = make_font(10, FW_NORMAL, L"Consolas");
-  /* Numeric fields keep the proportional UI face. Segoe UI figures share one
-     advance width, so columns still line up without the code-editor font. */
-  A.f_num = make_font(10, FW_NORMAL, L"Segoe UI");
+  A.f_title = make_font(12, BLURT_WEIGHT_MED); /* headers */
+  A.f_chip = make_font(9, BLURT_WEIGHT_MED);   /* primary status pill */
+  A.f_body = make_font(10, BLURT_WEIGHT_REG);  /* controls & editor */
+  A.f_sub = make_font(9, BLURT_WEIGHT_REG);    /* secondary labels */
+  /* Aliases: one face/weight on every control, numeric input, and editor. */
+  A.f_button = A.f_body;
+  A.f_mono = A.f_body;
+  A.f_num = A.f_body;
 }
 
 static void center_numeric_edit(HWND edit);
@@ -1909,11 +1913,9 @@ static void apply_fonts(void) {
 
 static void rebuild_fonts(void) {
   HFONT t = A.f_title, s = A.f_sub, b = A.f_body, c = A.f_chip;
-  HFONT u = A.f_button, m = A.f_mono, n = A.f_num;
   init_fonts();
   apply_fonts();
   DeleteObject(t); DeleteObject(s); DeleteObject(b); DeleteObject(c);
-  DeleteObject(u); DeleteObject(m); DeleteObject(n);
 }
 
 static HBRUSH brush_bg(void) { return A.b_bg; }
@@ -2860,7 +2862,7 @@ static void paint(HDC dc, RECT client) {
     aa_widget(dc, A.rc_find, radius_card(), CLR_BG, CLR_PANEL2, CLR_BORDER);
     RECT flabel = { A.rc_find.left + S(10), A.rc_find.top,
                     A.rc_find.left + S(42), A.rc_find.bottom };
-    draw_str(dc, L"Find", flabel, A.f_chip, CLR_MUTED,
+    draw_str(dc, L"Find", flabel, A.f_sub, CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
@@ -5753,7 +5755,7 @@ static void about_paint(HWND hwnd, HDC dc, RECT rc) {
   hline(dc, pad, S(70), rc.right - pad * 2, CLR_DIVIDER);
 
   RECT slabel = { pad, S(78), rc.right - pad, S(94) };
-  draw_str(dc, L"SHORTCUTS", slabel, A.f_chip, CLR_MUTED,
+  draw_str(dc, L"SHORTCUTS", slabel, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   static const wchar_t *rows[3] = {
@@ -5771,7 +5773,7 @@ static void about_paint(HWND hwnd, HDC dc, RECT rc) {
   RECT wlabel = { pad, S(170), rc.right - pad, S(186) };
   wchar_t wtitle[64];
   StringCchPrintfW(wtitle, 64, L"WHAT'S NEW IN %s", APP_VERSION);
-  draw_str(dc, wtitle, wlabel, A.f_chip, CLR_MUTED,
+  draw_str(dc, wtitle, wlabel, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   RECT body = { pad, S(190), rc.right - pad, S(238) };
   draw_str(dc, about_whats_new(), body, A.f_sub, CLR_MUTED,
@@ -5939,10 +5941,57 @@ static void about_invalidate(void) {
 }
 
 /* ---------- coordinate click sequence editor ---------- */
+static void click_notice_invalidate(void) {
+  if (!click_popup) return;
+  RECT rc;
+  GetClientRect(click_popup, &rc);
+  int pad = S(16);
+  RECT sub = { pad, S(35), rc.right - pad, S(54) };
+  InvalidateRect(click_popup, &sub, FALSE);
+}
+
+static BOOL click_hot_rect(int id, RECT *r) {
+  switch (id) {
+    case 20: *r = click_rc_enable; return TRUE;
+    case 21: *r = click_rc_unit; return TRUE;
+    case 22: *r = click_rc_capture; return TRUE;
+    case 30: *r = click_rc_add; return TRUE;
+    case 31: *r = click_rc_apply; return TRUE;
+    case 32: *r = click_rc_up; return TRUE;
+    case 33: *r = click_rc_down; return TRUE;
+    case 34: *r = click_rc_del; return TRUE;
+    case 35: *r = click_rc_done; return TRUE;
+    case 40: case 41: case 42: *r = click_rc_when[id - 40]; return TRUE;
+    default:
+      if (id >= 100 && id < 100 + CLICK_ROWS) {
+        *r = click_row_rc[id - 100];
+        return TRUE;
+      }
+      return FALSE;
+  }
+}
+
+static int click_hit_test(POINT pt) {
+  if (PtInRect(&click_rc_enable, pt)) return 20;
+  if (PtInRect(&click_rc_unit, pt)) return 21;
+  if (PtInRect(&click_rc_capture, pt)) return 22;
+  for (int i = 0; i < 3; i++)
+    if (PtInRect(&click_rc_when[i], pt)) return 40 + i;
+  if (PtInRect(&click_rc_add, pt)) return 30;
+  if (PtInRect(&click_rc_apply, pt)) return 31;
+  if (PtInRect(&click_rc_up, pt)) return 32;
+  if (PtInRect(&click_rc_down, pt)) return 33;
+  if (PtInRect(&click_rc_del, pt)) return 34;
+  if (PtInRect(&click_rc_done, pt)) return 35;
+  for (int i = 0; i < CLICK_ROWS; i++)
+    if (PtInRect(&click_row_rc[i], pt)) return 100 + i;
+  return -1;
+}
+
 static void click_notice_set(const wchar_t *text, int tone) {
   StringCchCopyW(click_notice, 160, text ? text : L"");
   click_notice_tone = tone;
-  if (click_popup) InvalidateRect(click_popup, NULL, FALSE);
+  click_notice_invalidate();
 }
 
 static int click_enabled_count(void) {
@@ -5952,18 +6001,25 @@ static int click_enabled_count(void) {
   return n;
 }
 
+static void click_set_text_if_changed(HWND h, const wchar_t *text) {
+  if (!h) return;
+  wchar_t cur[48];
+  GetWindowTextW(h, cur, 48);
+  if (wcscmp(cur, text) != 0) SetWindowTextW(h, text);
+}
+
 static void click_fields_from_sel(void) {
   if (!click_x_edit || !click_y_edit || !click_delay_edit) return;
   if (click_sel < 0 || click_sel >= g_click_count) return;
   ClickStep *s = &g_clicks[click_sel];
   wchar_t b[32];
   StringCchPrintfW(b, 32, L"%d", s->x);
-  SetWindowTextW(click_x_edit, b);
+  click_set_text_if_changed(click_x_edit, b);
   StringCchPrintfW(b, 32, L"%d", s->y);
-  SetWindowTextW(click_y_edit, b);
+  click_set_text_if_changed(click_y_edit, b);
   int shown = g_click_unit ? (s->delay_ms + 500) / 1000 : s->delay_ms;
   StringCchPrintfW(b, 32, L"%d", shown);
-  SetWindowTextW(click_delay_edit, b);
+  click_set_text_if_changed(click_delay_edit, b);
 }
 
 static BOOL click_read_fields(int *x, int *y, int *delay_ms) {
@@ -6033,7 +6089,7 @@ static BOOL click_commit(BOOL append) {
   click_scroll_to_sel();
   save_settings();
   refresh_click_label();
-  if (click_popup) InvalidateRect(click_popup, NULL, FALSE);
+  if (click_popup) InvalidateRect(click_popup, &click_rc_list, FALSE);
   return TRUE;
 }
 
@@ -6051,7 +6107,12 @@ static void click_toggle_unit(void) {
       ? L"Delays are now shown in seconds." : L"Delays are now shown in milliseconds.",
       TONE_MUTED);
   save_settings();
-  InvalidateRect(click_popup, NULL, FALSE);
+  if (click_popup) {
+    RECT dl = { click_rc_delay.left, click_rc_delay.top - S(14),
+                click_rc_delay.right, click_rc_delay.top };
+    InvalidateRect(click_popup, &click_rc_unit, FALSE);
+    InvalidateRect(click_popup, &dl, FALSE);
+  }
 }
 
 static void click_arm_capture(void) {
@@ -6081,9 +6142,9 @@ static void click_do_capture(void) {
   }
   wchar_t b[32];
   StringCchPrintfW(b, 32, L"%d", (int)p.x);
-  SetWindowTextW(click_x_edit, b);
+  click_set_text_if_changed(click_x_edit, b);
   StringCchPrintfW(b, 32, L"%d", (int)p.y);
-  SetWindowTextW(click_y_edit, b);
+  click_set_text_if_changed(click_y_edit, b);
   click_stop_capture(FALSE);
   /* Commit the captured coordinates immediately into the step list so app
      state, persisted config and the main-card "Click steps (N)" stay synced. */
@@ -6204,7 +6265,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   /* Enable checkbox */
-  BOOL hot = click_hover == 20;
+  BOOL hot = hot_id == 20;
   int box = S(14);
   RECT b = { click_rc_enable.left, click_rc_enable.top + S(6),
              click_rc_enable.left + box, click_rc_enable.top + S(6) + box };
@@ -6247,7 +6308,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
     BOOL selected = idx == click_sel;
     COLORREF row_fill = CLR_EDIT;
     if (selected) row_fill = CLR_ACCENT_SOFT;
-    else if (click_hover == 100 + i) row_fill = CLR_PANEL2;
+    else if (hot_id == 100 + i) row_fill = CLR_PANEL2;
     if (row_fill != CLR_EDIT)
       aa_widget(dc, row, S(4), CLR_EDIT, row_fill, row_fill);
 
@@ -6312,7 +6373,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   for (int i = 0; i < 3; i++) {
     BOOL selected = g_click_when == i;
-    BOOL whot = click_hover == 40 + i;
+    BOOL whot = hot_id == 40 + i;
     round_panel(dc, click_rc_when[i], radius_ctrl(),
         selected ? CLR_ACCENT_SOFT : CLR_PANEL2,
         selected || whot ? CLR_ACCENT : CLR_BORDER);
@@ -6333,13 +6394,13 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   draw_str(dc, g_click_unit ? L"Delay (s)" : L"Delay (ms)", ld, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-  BOOL uhot = click_hover == 21;
+  BOOL uhot = hot_id == 21;
   round_panel(dc, click_rc_unit, radius_ctrl(), CLR_PANEL2,
       uhot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, g_click_unit ? L"s" : L"ms", click_rc_unit, A.f_button,
       uhot ? CLR_TEXT : CLR_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-  BOOL cap_hot = click_hover == 22;
+  BOOL cap_hot = hot_id == 22;
   round_panel(dc, click_rc_capture, radius_ctrl(),
       click_capture_armed ? CLR_ACCENT_SOFT : CLR_PANEL2,
       click_capture_armed || cap_hot ? CLR_ACCENT : CLR_BORDER);
@@ -6356,7 +6417,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
     { &click_rc_del, L"Delete", 34 },
   };
   for (int i = 0; i < 5; i++) {
-    BOOL ah = click_hover == acts[i].id;
+    BOOL ah = hot_id == acts[i].id;
     round_panel(dc, *acts[i].r, radius_ctrl(), CLR_PANEL2,
         ah ? CLR_ACCENT : CLR_BORDER);
     draw_str(dc, acts[i].s, *acts[i].r, A.f_button,
@@ -6371,7 +6432,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   draw_str(dc, L"Click a row to edit it. The checkbox enables or disables a step.",
       fhint, A.f_sub, CLR_FAINT, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
       DT_END_ELLIPSIS);
-  BOOL done_hot = click_hover == 35;
+  BOOL done_hot = hot_id == 35;
   round_panel(dc, click_rc_done, radius_ctrl(), CLR_PANEL2,
       done_hot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, L"Done", click_rc_done, A.f_button,
@@ -6426,16 +6487,34 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE:
       click_layout(hwnd);
-      InvalidateRect(hwnd, NULL, FALSE);
+      {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        InvalidateRect(hwnd, &rc, FALSE);
+      }
       return 0;
     case WM_ERASEBKGND:
       return 1;
     case WM_PAINT: {
+      /* Double-buffer the whole modal pass; blit only the invalidated region
+         so hover repaints never flash or shake the topmost dialog. */
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
-      click_paint(hwnd, dc, rc);
+      if (rc.right > 0 && rc.bottom > 0) {
+        HDC mem = CreateCompatibleDC(dc);
+        HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
+        HGDIOBJ old = SelectObject(mem, bmp);
+        click_paint(hwnd, mem, rc);
+        BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
+            ps.rcPaint.right - ps.rcPaint.left,
+            ps.rcPaint.bottom - ps.rcPaint.top,
+            mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+      }
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -6447,43 +6526,32 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
       POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
-      int hover = -1;
-      if (PtInRect(&click_rc_enable, pt)) hover = 20;
-      else if (PtInRect(&click_rc_unit, pt)) hover = 21;
-      else if (PtInRect(&click_rc_capture, pt)) hover = 22;
-      else if (PtInRect(&click_rc_when[0], pt)) hover = 40;
-      else if (PtInRect(&click_rc_when[1], pt)) hover = 41;
-      else if (PtInRect(&click_rc_when[2], pt)) hover = 42;
-      else if (PtInRect(&click_rc_add, pt)) hover = 30;
-      else if (PtInRect(&click_rc_apply, pt)) hover = 31;
-      else if (PtInRect(&click_rc_up, pt)) hover = 32;
-      else if (PtInRect(&click_rc_down, pt)) hover = 33;
-      else if (PtInRect(&click_rc_del, pt)) hover = 34;
-      else if (PtInRect(&click_rc_done, pt)) hover = 35;
-      else {
-        for (int i = 0; i < CLICK_ROWS; i++) {
-          if (PtInRect(&click_row_rc[i], pt)) {
-            hover = 100 + i;
-            break;
-          }
-        }
+      int hover = click_hit_test(pt);
+      if (hover != hot_id) {
+        RECT oldr, newr;
+        if (click_hot_rect(hot_id, &oldr))
+          InvalidateRect(hwnd, &oldr, FALSE);
+        if (click_hot_rect(hover, &newr))
+          InvalidateRect(hwnd, &newr, FALSE);
+        hot_id = hover;
       }
-      if (hover != click_hover) {
-        click_hover = hover;
-        InvalidateRect(hwnd, NULL, FALSE);
+      if (!click_tracking) {
+        TRACKMOUSEEVENT tme;
+        ZeroMemory(&tme, sizeof(tme));
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE;
+        tme.hwndTrack = hwnd;
+        if (TrackMouseEvent(&tme)) click_tracking = TRUE;
       }
-      TRACKMOUSEEVENT tme;
-      ZeroMemory(&tme, sizeof(tme));
-      tme.cbSize = sizeof(tme);
-      tme.dwFlags = TME_LEAVE;
-      tme.hwndTrack = hwnd;
-      TrackMouseEvent(&tme);
       return 0;
     }
     case WM_MOUSELEAVE:
-      if (click_hover != -1) {
-        click_hover = -1;
-        InvalidateRect(hwnd, NULL, FALSE);
+      click_tracking = FALSE;
+      if (hot_id != -1) {
+        RECT oldr;
+        if (click_hot_rect(hot_id, &oldr))
+          InvalidateRect(hwnd, &oldr, FALSE);
+        hot_id = -1;
       }
       return 0;
     case WM_SETCURSOR:
@@ -6491,21 +6559,8 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt;
         GetCursorPos(&pt);
         ScreenToClient(hwnd, &pt);
-        BOOL hand = PtInRect(&click_rc_enable, pt) ||
-                    PtInRect(&click_rc_unit, pt) ||
-                    PtInRect(&click_rc_capture, pt) ||
-                    PtInRect(&click_rc_when[0], pt) ||
-                    PtInRect(&click_rc_when[1], pt) ||
-                    PtInRect(&click_rc_when[2], pt) ||
-                    PtInRect(&click_rc_add, pt) ||
-                    PtInRect(&click_rc_apply, pt) ||
-                    PtInRect(&click_rc_up, pt) ||
-                    PtInRect(&click_rc_down, pt) ||
-                    PtInRect(&click_rc_del, pt) ||
-                    PtInRect(&click_rc_done, pt);
-        for (int i = 0; i < CLICK_ROWS && !hand; i++)
-          if (PtInRect(&click_row_rc[i], pt)) hand = TRUE;
-        SetCursor(LoadCursorW(NULL, hand ? IDC_HAND : IDC_ARROW));
+        SetCursor(LoadCursorW(NULL,
+            click_hit_test(pt) >= 0 ? IDC_HAND : IDC_ARROW));
         return TRUE;
       }
       break;
@@ -6546,7 +6601,8 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 click_when_text(i));
             click_notice_set(note, TONE_OK);
             save_settings();
-            InvalidateRect(hwnd, NULL, FALSE);
+            for (int k = 0; k < 3; k++)
+              InvalidateRect(hwnd, &click_rc_when[k], FALSE);
           }
           return 0;
         }
@@ -6567,7 +6623,7 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         save_settings();
         refresh_click_label();
-        InvalidateRect(hwnd, NULL, FALSE);
+        InvalidateRect(hwnd, &click_rc_enable, FALSE);
         return 0;
       }
       if (PtInRect(&click_rc_unit, pt)) {
@@ -6598,7 +6654,7 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           click_fields_from_sel();
           save_settings();
           click_notice_set(L"Step moved up.", TONE_MUTED);
-          InvalidateRect(hwnd, NULL, FALSE);
+          InvalidateRect(hwnd, &click_rc_list, FALSE);
         }
         return 0;
       }
@@ -6613,7 +6669,7 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           click_fields_from_sel();
           save_settings();
           click_notice_set(L"Step moved down.", TONE_MUTED);
-          InvalidateRect(hwnd, NULL, FALSE);
+          InvalidateRect(hwnd, &click_rc_list, FALSE);
         }
         return 0;
       }
@@ -6632,7 +6688,7 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           save_settings();
           refresh_click_label();
           click_notice_set(L"Step deleted.", TONE_MUTED);
-          InvalidateRect(hwnd, NULL, FALSE);
+          InvalidateRect(hwnd, &click_rc_list, FALSE);
         }
         return 0;
       }
@@ -6646,12 +6702,12 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           save_settings();
           click_notice_set(g_clicks[idx].enabled
               ? L"Step enabled." : L"Step disabled.", TONE_MUTED);
-          InvalidateRect(hwnd, NULL, FALSE);
+          InvalidateRect(hwnd, &click_rc_list, FALSE);
         } else {
           click_commit(FALSE);
           click_sel = idx;
           click_fields_from_sel();
-          InvalidateRect(hwnd, NULL, FALSE);
+          InvalidateRect(hwnd, &click_rc_list, FALSE);
         }
         return 0;
       }
@@ -6734,7 +6790,8 @@ static void open_click_popup(void) {
   close_pool_popup();
   close_about_popup();
   click_ready = FALSE;
-  click_hover = -1;
+  hot_id = -1;
+  click_tracking = FALSE;
   click_capture_armed = FALSE;
   click_capture_down = FALSE;
   click_scroll = 0;
@@ -6778,7 +6835,11 @@ static void open_click_popup(void) {
   ShowWindow(click_popup, SW_SHOW);
   SetFocus(click_popup);
   click_ready = TRUE;
-  InvalidateRect(click_popup, NULL, TRUE);
+  {
+    RECT rc;
+    GetClientRect(click_popup, &rc);
+    InvalidateRect(click_popup, &rc, TRUE);
+  }
 }
 
 /* ---------- actions ---------- */
@@ -8206,8 +8267,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                            A.b_accent_soft, A.b_accent_press, A.b_danger_bg,
                            A.b_chip, A.b_ok_soft, A.b_warn_soft, A.b_busy_soft };
       for (int i = 0; i < 12; i++) DeleteObject(brushes[i]);
-      HFONT fonts[] = { A.f_title, A.f_sub, A.f_body, A.f_chip, A.f_button, A.f_mono };
-      for (int i = 0; i < 6; i++) DeleteObject(fonts[i]);
+      HFONT fonts[] = { A.f_title, A.f_sub, A.f_body, A.f_chip };
+      for (int i = 0; i < 4; i++) DeleteObject(fonts[i]);
       PostQuitMessage(0);
       break;
     }
