@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.52"
+#define APP_VERSION    L"v1.11.53"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -131,7 +131,8 @@ typedef struct {
   int hover_ctl;
   RECT rc_find, rc_find_edit, rc_find_prev, rc_find_next, rc_find_close;
   RECT rc_progress, rc_status, rc_header, rc_version, rc_boot;
-  RECT rc_badge, rc_logo, rc_title;
+  RECT rc_badge, rc_logo, rc_title, rc_stats;
+  wchar_t stats_text[128];
   int dpi, base_dpi, typed, chars, words, lines;
   wchar_t status[256], state[48];
   int status_tone, state_tone;
@@ -164,6 +165,8 @@ typedef struct {
   int run_pass, run_line_no, run_line_total, run_loops, active_line;
   volatile LONG64 run_sent;
   LONG64 session_msgs;
+  LONG64 lifetime_sent;
+  ULONGLONG lifetime_uptime_ms;
   int gutter_w;
   int gutter_entries;
   int gutter_active;
@@ -1406,6 +1409,62 @@ static void session_stats_text(wchar_t *buf, int cch) {
   StringCchPrintfW(buf, cch,
       L"This session\n%s message%s sent \x00B7 %s active\nCounts reset when Blurt restarts.",
       num, msgs == 1 ? L"" : L"s", dur);
+}
+
+static void stats_path(wchar_t *out, size_t cch) {
+  config_path(out, cch, L"stats.dat");
+}
+
+static void lifetime_stats_save(void) {
+  wchar_t path[MAX_PATH], tmp[MAX_PATH];
+  stats_path(path, MAX_PATH);
+  StringCchPrintfW(tmp, MAX_PATH, L"%s.tmp", path);
+  wchar_t buf[128];
+  /* version|lifetime_sent|lifetime_uptime_sec */
+  StringCchPrintfW(buf, 128, L"1|%I64d|%I64u",
+      A.lifetime_sent, (unsigned long long)(A.lifetime_uptime_ms / 1000ULL));
+  file_write_utf8(tmp, buf);
+  MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+static void lifetime_stats_load(void) {
+  wchar_t path[MAX_PATH];
+  stats_path(path, MAX_PATH);
+  wchar_t *data = file_read_utf8(path);
+  if (!data) return;
+  unsigned long long sent = 0, sec = 0;
+  int ver = 0;
+  if (swscanf_s(data, L"%d|%llu|%llu", &ver, &sent, &sec) == 3 && ver == 1) {
+    A.lifetime_sent = (LONG64)sent;
+    A.lifetime_uptime_ms = (ULONGLONG)sec * 1000ULL;
+  }
+  free(data);
+}
+
+static ULONGLONG lifetime_uptime_now(void) {
+  return A.lifetime_uptime_ms + session_active_now();
+}
+
+static void format_lifetime_stats(wchar_t *out, int cch) {
+  LONG64 running = InterlockedCompareExchange64(&A.run_sent, 0, 0);
+  if (running < 0) running = 0;
+  LONG64 sent = A.lifetime_sent + running;
+  if (sent < 0) sent = 0;
+  wchar_t num[40];
+  fmt_int((long long)sent, num, 40);
+  ULONGLONG sec = lifetime_uptime_now() / 1000ULL;
+  unsigned long long h = (unsigned long long)(sec / 3600ULL);
+  unsigned long long m = (unsigned long long)((sec % 3600ULL) / 60ULL);
+  StringCchPrintfW(out, cch, L"Sent: %s \x00B7 Uptime: %lluh %02llum", num, h, m);
+}
+
+static void invalidate_lifetime_stats(void) {
+  wchar_t text[128];
+  format_lifetime_stats(text, 128);
+  if (wcscmp(text, A.stats_text) == 0) return;
+  StringCchCopyW(A.stats_text, 128, text);
+  if (A.hwnd && !IsRectEmpty(&A.rc_stats))
+    InvalidateRect(A.hwnd, &A.rc_stats, FALSE);
 }
 
 static BOOL is_checked(HWND h) {
@@ -2774,6 +2833,18 @@ static void paint(HDC dc, RECT client) {
                       badge.right - pill_pad_r, badge.bottom };
   draw_str(dc, state_label, state_text, A.f_chip, pill_ink,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+  /* Lifetime telemetry in the open header space (left of status pill). */
+  {
+    wchar_t stats[128];
+    format_lifetime_stats(stats, 128);
+    StringCchCopyW(A.stats_text, 128, stats);
+    RECT sr = { A.rc_header.left + S(2), A.rc_header.top, badge_x - S(10), A.rc_header.bottom };
+    if (sr.right < sr.left) sr.right = sr.left;
+    A.rc_stats = sr;
+    draw_str(dc, stats, sr, A.f_sub, CLR_FAINT,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+  }
 
 
   /* Every card is one single-pass AA surface (fill + identical 1px stroke),
@@ -6934,8 +7005,15 @@ static void finish_run(int passes, int status) {
     if (sent > 0) {
       if (A.session_msgs > 9223372036854775807LL - sent) A.session_msgs = 9223372036854775807LL;
       else A.session_msgs += sent;
+      if (A.lifetime_sent > 9223372036854775807LL - sent) A.lifetime_sent = 9223372036854775807LL;
+      else A.lifetime_sent += sent;
     }
   }
+  /* Persist lifetime telemetry on run stop (counts + uptime). */
+  A.lifetime_uptime_ms = lifetime_uptime_now();
+  A.session_active_ms = 0;
+  A.active_start = 0;
+  lifetime_stats_save();
   A.active_line = 0;
   A.run_line_no = 0;
   A.focus_paused = FALSE;
@@ -6946,6 +7024,7 @@ static void finish_run(int passes, int status) {
   InvalidateRect(A.progress, NULL, FALSE);
   InvalidateRect(A.hwnd, &A.rc_editor, FALSE);
   InvalidateRect(A.gutter, NULL, TRUE);
+  invalidate_lifetime_stats();
 
   if (status == 1) {
     wchar_t c[32], msg[128];
@@ -7521,6 +7600,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       A.syncing_stop = TRUE;
       create_controls(hwnd);
       load_settings();
+      lifetime_stats_load();
 
       BOOL dark = TRUE;
       DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
@@ -7946,6 +8026,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         A.progress_pos = clamp_i((int)wParam, 0, 100);
         InvalidateRect(A.progress, NULL, FALSE);
       }
+      /* Lifetime sent count changes during runs; update only the stats label. */
+      invalidate_lifetime_stats();
       break;
     case WM_APP_RUNINFO: {
       A.run_pass = (int)wParam;
@@ -8017,6 +8099,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
           if (cleanup_update_files()) cleanup_ticks = 0;
           else cleanup_ticks--;
         }
+        /* Lifetime uptime advances in minute buckets while typing is active. */
+        invalidate_lifetime_stats();
       } else if (wParam == 2 && A.progress_marquee) {
         InvalidateRect(A.progress, NULL, FALSE);
       } else if (wParam == 3) {
@@ -8080,6 +8164,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         SetEvent(A.stop);
         if (A.thread) WaitForSingleObject(A.thread, 1000);
       }
+      /* Flush lifetime telemetry (run may have been stopped/finished already). */
+      session_active_commit();
+      {
+        LONG64 sent = InterlockedExchange64(&A.run_sent, 0);
+        if (sent > 0) {
+          if (A.session_msgs > 9223372036854775807LL - sent) A.session_msgs = 9223372036854775807LL;
+          else A.session_msgs += sent;
+          if (A.lifetime_sent > 9223372036854775807LL - sent) A.lifetime_sent = 9223372036854775807LL;
+          else A.lifetime_sent += sent;
+        }
+      }
+      A.lifetime_uptime_ms = lifetime_uptime_now();
+      A.session_active_ms = 0;
+      A.active_start = 0;
+      lifetime_stats_save();
       save_settings();
       pools_save();
       UnregisterHotKey(hwnd, 1);
