@@ -26,7 +26,7 @@
 #include <wincrypt.h>
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.53"
+#define APP_VERSION    L"v1.11.54"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -6096,11 +6096,18 @@ static void click_do_capture(void) {
   SetWindowTextW(click_x_edit, b);
   StringCchPrintfW(b, 32, L"%d", (int)p.y);
   SetWindowTextW(click_y_edit, b);
-  wchar_t msg[128];
-  StringCchPrintfW(msg, 128,
-      L"Captured %d, %d. Press Apply to save it to the selected step.", (int)p.x,
-      (int)p.y);
   click_stop_capture(FALSE);
+  /* Commit the captured coordinates immediately into the step list so app
+     state, persisted config and the main-card "Click steps (N)" stay synced. */
+  BOOL appended = (click_sel < 0 || click_sel >= g_click_count);
+  if (!click_commit(appended)) {
+    SetFocus(click_delay_edit);
+    return;
+  }
+  click_fields_from_sel();
+  wchar_t msg[128];
+  StringCchPrintfW(msg, 128, L"Captured %d, %d. Step %d %s.",
+      (int)p.x, (int)p.y, click_sel + 1, appended ? L"added" : L"updated");
   click_notice_set(msg, TONE_OK);
   SetFocus(click_delay_edit);
 }
@@ -6190,8 +6197,8 @@ static void click_layout(HWND hwnd) {
 
 static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   (void)hwnd;
-  fill_rect(dc, rc, A.b_panel);
-  flat_frame(dc, rc, CLR_BORDER);
+  /* One single-pass AA card surface with the shared inset border helper. */
+  aa_widget(dc, rc, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
   int pad = S(16);
 
   RECT title = { pad, S(10), rc.right - pad, S(34) };
@@ -6213,8 +6220,8 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   int box = S(14);
   RECT b = { click_rc_enable.left, click_rc_enable.top + S(6),
              click_rc_enable.left + box, click_rc_enable.top + S(6) + box };
-  fill_rect(dc, b, g_click_on ? A.b_accent : A.b_bg);
-  flat_frame(dc, b, g_click_on ? CLR_ACCENT : CLR_BORDER);
+  aa_widget(dc, b, S(3), CLR_PANEL, g_click_on ? CLR_ACCENT : CLR_EDIT,
+      g_click_on ? CLR_ACCENT : CLR_BORDER);
   if (g_click_on) {
     HPEN pen = CreatePen(PS_SOLID, S(2), CLR_DARK);
     HGDIOBJ op = SelectObject(dc, pen);
@@ -6233,8 +6240,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   /* Step list */
-  fill_rect(dc, click_rc_list, A.b_edit);
-  flat_frame(dc, click_rc_list, CLR_BORDER);
+  aa_widget(dc, click_rc_list, S(6), CLR_PANEL, CLR_EDIT, CLR_BORDER);
   if (g_click_count == 0) {
     RECT empty = click_rc_list;
     empty.left += S(12);
@@ -6252,14 +6258,18 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
     RECT row = click_row_rc[i];
     ClickStep *s = &g_clicks[idx];
     BOOL selected = idx == click_sel;
-    if (selected) fill_rect(dc, row, A.b_accent_soft);
-    else if (click_hover == 100 + i) fill_rect(dc, row, A.b_panel2);
+    COLORREF row_fill = CLR_EDIT;
+    if (selected) row_fill = CLR_ACCENT_SOFT;
+    else if (click_hover == 100 + i) row_fill = CLR_PANEL2;
+    if (row_fill != CLR_EDIT)
+      aa_widget(dc, row, S(4), CLR_EDIT, row_fill, row_fill);
 
     int cb = S(13);
     RECT box2 = { row.left + S(9), row.top + (row.bottom - row.top - cb) / 2,
                   row.left + S(9) + cb, row.top + (row.bottom - row.top - cb) / 2 + cb };
-    fill_rect(dc, box2, s->enabled ? A.b_accent : A.b_bg);
-    flat_frame(dc, box2, s->enabled ? CLR_ACCENT : CLR_BORDER);
+    aa_widget(dc, box2, S(3), row_fill,
+        s->enabled ? CLR_ACCENT : CLR_EDIT,
+        s->enabled ? CLR_ACCENT : CLR_BORDER);
     if (s->enabled) {
       HPEN pen = CreatePen(PS_SOLID, S(2), CLR_DARK);
       HGDIOBJ op = SelectObject(dc, pen);
@@ -6306,11 +6316,10 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
         DT_RIGHT | DT_BOTTOM | DT_SINGLELINE);
   }
 
-  /* The numeric fields sit on dark plates with a crisp one-pixel edge. */
+  /* The numeric fields sit on dark plates with a crisp AA inset edge. */
   RECT fields[3] = { click_rc_x, click_rc_y, click_rc_delay };
   for (int i = 0; i < 3; i++) {
-    fill_rect(dc, fields[i], A.b_edit);
-    flat_frame(dc, fields[i], CLR_BORDER);
+    aa_widget(dc, fields[i], S(4), CLR_PANEL, CLR_EDIT, CLR_BORDER);
   }
 
   draw_str(dc, L"Trigger", click_rc_when_label, A.f_sub, CLR_MUTED,
@@ -6318,11 +6327,11 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   for (int i = 0; i < 3; i++) {
     BOOL selected = g_click_when == i;
     BOOL whot = click_hover == 40 + i;
-    fill_rect(dc, click_rc_when[i],
-        selected ? A.b_accent_soft : (whot ? A.b_panel2 : A.b_bg));
-    flat_frame(dc, click_rc_when[i], selected ? CLR_ACCENT : CLR_BORDER);
+    round_panel(dc, click_rc_when[i], S(6),
+        selected ? CLR_ACCENT_SOFT : CLR_PANEL2,
+        selected || whot ? CLR_ACCENT : CLR_BORDER);
     draw_str(dc, click_when_text(i), click_rc_when[i], A.f_sub,
-        selected ? CLR_TEXT : CLR_MUTED,
+        selected || whot ? CLR_TEXT : CLR_MUTED,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
 
@@ -6338,18 +6347,19 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   draw_str(dc, g_click_unit ? L"Delay (s)" : L"Delay (ms)", ld, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-  fill_rect(dc, click_rc_unit, click_hover == 21 ? A.b_panel2 : A.b_bg);
-  flat_frame(dc, click_rc_unit, CLR_BORDER);
-  draw_str(dc, g_click_unit ? L"s" : L"ms", click_rc_unit, A.f_button, CLR_TEXT,
-      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  BOOL uhot = click_hover == 21;
+  round_panel(dc, click_rc_unit, S(6), CLR_PANEL2,
+      uhot ? CLR_ACCENT : CLR_BORDER);
+  draw_str(dc, g_click_unit ? L"s" : L"ms", click_rc_unit, A.f_button,
+      uhot ? CLR_TEXT : CLR_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-  fill_rect(dc, click_rc_capture,
-      click_capture_armed ? A.b_accent_soft
-                          : (click_hover == 22 ? A.b_panel2 : A.b_bg));
-  flat_frame(dc, click_rc_capture, click_capture_armed ? CLR_ACCENT : CLR_BORDER);
+  BOOL cap_hot = click_hover == 22;
+  round_panel(dc, click_rc_capture, S(6),
+      click_capture_armed ? CLR_ACCENT_SOFT : CLR_PANEL2,
+      click_capture_armed || cap_hot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, click_capture_armed ? L"Press F8..." : L"Capture pointer",
       click_rc_capture, A.f_button,
-      click_capture_armed ? CLR_TEXT : CLR_MUTED,
+      click_capture_armed || cap_hot ? CLR_TEXT : CLR_MUTED,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
   struct { RECT *r; const wchar_t *s; int id; } acts[5] = {
@@ -6360,11 +6370,11 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
     { &click_rc_del, L"Delete", 34 },
   };
   for (int i = 0; i < 5; i++) {
-    fill_rect(dc, *acts[i].r,
-        click_hover == acts[i].id ? A.b_panel2 : A.b_bg);
-    flat_frame(dc, *acts[i].r, CLR_BORDER);
+    BOOL ah = click_hover == acts[i].id;
+    round_panel(dc, *acts[i].r, S(6), CLR_PANEL2,
+        ah ? CLR_ACCENT : CLR_BORDER);
     draw_str(dc, acts[i].s, *acts[i].r, A.f_button,
-        click_hover == acts[i].id ? CLR_TEXT : CLR_MUTED,
+        ah ? CLR_TEXT : CLR_MUTED,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
 
@@ -6375,10 +6385,11 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   draw_str(dc, L"Click a row to edit it. The checkbox enables or disables a step.",
       fhint, A.f_sub, CLR_FAINT, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
       DT_END_ELLIPSIS);
-  fill_rect(dc, click_rc_done,
-      click_hover == 35 ? A.b_accent_press : A.b_accent);
-  flat_frame(dc, click_rc_done, CLR_ACCENT);
-  draw_str(dc, L"Done", click_rc_done, A.f_button, CLR_TEXT,
+  BOOL done_hot = click_hover == 35;
+  round_panel(dc, click_rc_done, S(6), CLR_PANEL2,
+      done_hot ? CLR_ACCENT : CLR_BORDER);
+  draw_str(dc, L"Done", click_rc_done, A.f_button,
+      done_hot ? CLR_TEXT : CLR_MUTED,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
