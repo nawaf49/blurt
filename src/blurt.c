@@ -1,4 +1,4 @@
-﻿/* Blurt - instant auto-typer for Windows. Win32 only, no runtime deps. */
+/* Blurt - instant auto-typer for Windows. Win32 only, no runtime deps. */
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -24,9 +24,62 @@
 #include <string.h>
 #include <math.h>
 #include <wincrypt.h>
+/* GDI+ flat C ABI. The Windows SDK's gdiplus headers are C++-only, so declare
+   the small subset used here directly (gdiplus.dll is an OS component). */
+typedef float REAL;
+typedef unsigned int ARGB;
+typedef void GpGraphics, GpPath, GpPen, GpBrush, GpSolidFill;
+typedef struct { REAL X, Y; } GpPointF;
+typedef struct {
+  UINT32 GdiplusVersion;
+  void *DebugEventCallback;
+  BOOL SuppressBackgroundThread;
+  BOOL SuppressExternalCodecs;
+} BlurtGdiplusInput;
+
+#define GP_OK 0
+enum {
+  GP_FILL_ALTERNATE = 0,
+  GP_UNIT_PIXEL = 2,
+  GP_CAP_ROUND = 2,
+  GP_JOIN_ROUND = 2,
+  GP_SMOOTH_AA = 4,
+  GP_PIXEL_HALF = 4,
+  GP_COMPOSITE_HQ = 2,
+  GP_INTERP_HQ_BICUBIC = 7,
+  GP_TEXT_AA_GRIDFIT = 3
+};
+
+extern int WINAPI GdiplusStartup(ULONG_PTR *token,
+    const BlurtGdiplusInput *input, void *output);
+extern void WINAPI GdiplusShutdown(ULONG_PTR token);
+extern int WINAPI GdipCreateFromHDC(HDC, GpGraphics **);
+extern int WINAPI GdipDeleteGraphics(GpGraphics *);
+extern int WINAPI GdipSetSmoothingMode(GpGraphics *, int);
+extern int WINAPI GdipSetPixelOffsetMode(GpGraphics *, int);
+extern int WINAPI GdipSetCompositingQuality(GpGraphics *, int);
+extern int WINAPI GdipSetInterpolationMode(GpGraphics *, int);
+extern int WINAPI GdipSetTextRenderingHint(GpGraphics *, int);
+extern int WINAPI GdipCreatePath(int, GpPath **);
+extern int WINAPI GdipDeletePath(GpPath *);
+extern int WINAPI GdipAddPathRectangle(GpPath *, REAL, REAL, REAL, REAL);
+extern int WINAPI GdipAddPathArc(GpPath *, REAL, REAL, REAL, REAL, REAL, REAL);
+extern int WINAPI GdipClosePathFigure(GpPath *);
+extern int WINAPI GdipCreateSolidFill(ARGB, GpSolidFill **);
+extern int WINAPI GdipDeleteBrush(GpBrush *);
+extern int WINAPI GdipFillPath(GpGraphics *, GpBrush *, GpPath *);
+extern int WINAPI GdipFillEllipse(GpGraphics *, GpBrush *, REAL, REAL, REAL, REAL);
+extern int WINAPI GdipCreatePen1(ARGB, REAL, int, GpPen **);
+extern int WINAPI GdipDeletePen(GpPen *);
+extern int WINAPI GdipSetPenStartCap(GpPen *, int);
+extern int WINAPI GdipSetPenEndCap(GpPen *, int);
+extern int WINAPI GdipSetPenLineJoin(GpPen *, int);
+extern int WINAPI GdipDrawPath(GpGraphics *, GpPen *, GpPath *);
+extern int WINAPI GdipDrawLine(GpGraphics *, GpPen *, REAL, REAL, REAL, REAL);
+extern int WINAPI GdipDrawLines(GpGraphics *, GpPen *, const GpPointF *, int);
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.54"
+#define APP_VERSION    L"v1.11.55"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -73,11 +126,14 @@ enum {
 };
 enum { TONE_MUTED, TONE_OK, TONE_WARN, TONE_ERROR, TONE_BUSY };
 
+/* Layered dark surfaces: bg -> edit -> panel -> panel2. Borders are subtle
+   low-contrast 1px strokes; dividers sit even quieter than widget edges. */
 static const COLORREF CLR_BG      = RGB(18, 20, 24);
-static const COLORREF CLR_PANEL   = RGB(30, 34, 41);
-static const COLORREF CLR_PANEL2  = RGB(38, 43, 52);
+static const COLORREF CLR_PANEL   = RGB(32, 36, 44);
+static const COLORREF CLR_PANEL2  = RGB(41, 46, 56);
 static const COLORREF CLR_EDIT    = RGB(24, 27, 33);
-static const COLORREF CLR_BORDER  = RGB(82, 93, 112);
+static const COLORREF CLR_BORDER  = RGB(62, 70, 84);
+static const COLORREF CLR_DIVIDER = RGB(50, 57, 69);
 static const COLORREF CLR_TEXT    = RGB(240, 242, 246);
 static const COLORREF CLR_MUTED   = RGB(174, 182, 194);
 static const COLORREF CLR_FAINT   = RGB(126, 135, 149);
@@ -337,71 +393,187 @@ static BOOL is_our_window(HWND h);
 static int S(int v) { return MulDiv(v, A.dpi, 96); }
 
 static HFONT make_font(int pt, int weight, const wchar_t *face) {
+  /* Grayscale AA only: ClearType subpixel rendering fringes small muted text
+     on dark panels, especially when painted offscreen and BitBlt'd (pool
+     stats cache) or when a cached label moves relative to the pixel grid. */
   return CreateFontW(-MulDiv(pt, A.dpi, 72), 0, 0, 0, weight, 0, 0, 0,
       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-      CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+      ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
 }
 
 static void fill_rect(HDC dc, RECT r, HBRUSH b) { FillRect(dc, &r, b); }
 
+/* ---------- shared GDI+ antialiased surface / border rendering ----------
+   One helper paints every rounded surface and 1px inset border in the app.
+   GDI+ uses SmoothingModeAntiAlias + PixelOffsetModeHalf and a 0.5f inset on
+   the stroke path, so corners never clip, stair-step, or double-stroke. */
+
+#define BLURT_CLR_NONE 0xFFFFFFFFu
+
+static ULONG_PTR g_gp_token = 0;
+static BOOL g_gp_ready = FALSE;
+
+static void gp_shutdown(void) {
+  if (g_gp_ready) {
+    GdiplusShutdown(g_gp_token);
+    g_gp_ready = FALSE;
+  }
+}
+
+static BOOL gp_startup(void) {
+  if (g_gp_ready) return TRUE;
+  BlurtGdiplusInput in;
+  ZeroMemory(&in, sizeof(in));
+  in.GdiplusVersion = 1;
+  in.SuppressBackgroundThread = FALSE; /* TRUE requires notification hooks */
+  in.SuppressExternalCodecs = TRUE;
+  if (GdiplusStartup(&g_gp_token, &in, NULL) != GP_OK) return FALSE;
+  g_gp_ready = TRUE;
+  return TRUE;
+}
+
+static ARGB gp_argb(COLORREF c) {
+  return (ARGB)0xFF000000u |
+      (ARGB)((c & 0x000000FFu) << 16) |
+      (ARGB)(c & 0x0000FF00u) |
+      (ARGB)((c >> 16) & 0x000000FFu);
+}
+
+static int radius_card(void) { return S(10); }
+static int radius_ctrl(void) { return S(6); }
+
+static GpGraphics *gp_begin(HDC dc) {
+  GpGraphics *g = NULL;
+  if (!g_gp_ready || !dc) return NULL;
+  if (GdipCreateFromHDC(dc, &g) != GP_OK || !g) return NULL;
+  GdipSetSmoothingMode(g, GP_SMOOTH_AA);
+  GdipSetPixelOffsetMode(g, GP_PIXEL_HALF);
+  GdipSetCompositingQuality(g, GP_COMPOSITE_HQ);
+  GdipSetInterpolationMode(g, GP_INTERP_HQ_BICUBIC);
+  GdipSetTextRenderingHint(g, GP_TEXT_AA_GRIDFIT);
+  return g;
+}
+
+/* radius < 0 means full capsule; radius 0 means square corners. */
+static GpPath *gp_round_path(REAL x, REAL y, REAL w, REAL h, REAL radius) {
+  GpPath *p = NULL;
+  if (w <= 0 || h <= 0) return NULL;
+  REAL r = radius;
+  if (r < 0) r = (w < h ? w : h) / 2;
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  if (GdipCreatePath(GP_FILL_ALTERNATE, &p) != GP_OK || !p) return NULL;
+  if (r <= 0) {
+    GdipAddPathRectangle(p, x, y, w, h);
+  } else {
+    REAL d = r * 2;
+    GdipAddPathArc(p, x, y, d, d, 180.0f, 90.0f);
+    GdipAddPathArc(p, x + w - d, y, d, d, 270.0f, 90.0f);
+    GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    GdipAddPathArc(p, x, y + h - d, d, d, 90.0f, 90.0f);
+    GdipClosePathFigure(p);
+  }
+  return p;
+}
+
+/* Single-pass AA rounded surface with an inset 1px stroke. backdrop is kept
+   for call-site compatibility; GDI+ composites AA edges directly onto dc. */
+static void aa_widget(HDC dc, RECT r, int radius, COLORREF backdrop,
+    COLORREF fill, COLORREF edge) {
+  (void)backdrop;
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  GpGraphics *g = gp_begin(dc);
+  if (!g) return;
+  REAL x = (REAL)r.left, y = (REAL)r.top;
+  REAL fw = (REAL)w, fh = (REAL)h, rad = (REAL)radius;
+  GpPath *fp = gp_round_path(x, y, fw, fh, rad);
+  if (fp) {
+    if (fill != BLURT_CLR_NONE) {
+      GpSolidFill *b = NULL;
+      if (GdipCreateSolidFill(gp_argb(fill), &b) == GP_OK && b) {
+        GdipFillPath(g, b, fp);
+        GdipDeleteBrush((GpBrush *)b);
+      }
+    }
+    if (edge != BLURT_CLR_NONE && edge != fill) {
+      REAL sr = rad < 0 ? rad : (rad > 0.5f ? rad - 0.5f : 0.0f);
+      GpPath *sp = gp_round_path(x + 0.5f, y + 0.5f,
+          fw - 1.0f, fh - 1.0f, sr);
+      GpPen *pen = NULL;
+      if (sp && GdipCreatePen1(gp_argb(edge), 1.0f, GP_UNIT_PIXEL, &pen) == GP_OK && pen) {
+        GdipDrawPath(g, pen, sp);
+        GdipDeletePen(pen);
+      }
+      if (sp) GdipDeletePath(sp);
+    }
+    GdipDeletePath(fp);
+  }
+  GdipDeleteGraphics(g);
+}
+
 /* AA 1px inset border only (no fill). Used for controls that paint/fill
    themselves (e.g. Win32 EDIT backgrounds) but still need a crisp border. */
 static void aa_border(HDC dc, RECT r, int radius, COLORREF edge) {
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  const int scale = 4;
-  HDC mem = CreateCompatibleDC(dc);
-  BITMAPINFO bi;
-  ZeroMemory(&bi, sizeof(bi));
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = w * scale;
-  bi.bmiHeader.biHeight = -(h * scale);
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-  void *bits = NULL;
-  HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-  if (!mem || !bmp || !bits) {
-    if (bmp) DeleteObject(bmp);
-    if (mem) DeleteDC(mem);
-    HPEN pen = CreatePen(PS_SOLID, 1, edge);
-    HGDIOBJ op = SelectObject(dc, pen);
-    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-    SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(pen);
-    return;
-  }
-  HGDIOBJ old = SelectObject(mem, bmp);
-  /* Transparent key background (magenta) so only the stroke is blitted. */
-  COLORREF key = RGB(255, 0, 255);
-  RECT full = { 0, 0, w * scale, h * scale };
-  HBRUSH kb = CreateSolidBrush(key);
-  FillRect(mem, &full, kb);
-  DeleteObject(kb);
-  int d = radius * 2 * scale;
-  if (d > w * scale) d = w * scale;
-  if (d > h * scale) d = h * scale;
-  if (d < scale * 2) d = scale * 2;
-  HPEN ep = CreatePen(PS_SOLID, scale, edge);
-  HGDIOBJ op = SelectObject(mem, ep);
-  HGDIOBJ ob = SelectObject(mem, GetStockObject(HOLLOW_BRUSH));
-  int inset = scale / 2;
-  int stroke_d = d > scale ? d - scale : 1;
-  RoundRect(mem, inset, inset, w * scale - inset, h * scale - inset, stroke_d, stroke_d);
-  SelectObject(mem, ob); SelectObject(mem, op);
-  DeleteObject(ep);
-  int old_mode = SetStretchBltMode(dc, HALFTONE);
-  SetBrushOrgEx(dc, 0, 0, NULL);
-  TransparentBlt(dc, r.left, r.top, w, h, mem, 0, 0, w * scale, h * scale, key);
-  SetStretchBltMode(dc, old_mode);
-  SelectObject(mem, old);
-  DeleteObject(bmp);
-  DeleteDC(mem);
+  aa_widget(dc, r, radius, BLURT_CLR_NONE, BLURT_CLR_NONE, edge);
 }
 
-static void flat_frame(HDC dc, RECT r, COLORREF color) {
-  /* Back-compat name used by older call sites; render as crisp AA border. */
-  aa_border(dc, r, S(4), color);
+static GpPen *gp_make_pen(COLORREF color, REAL width) {
+  GpPen *pen = NULL;
+  if (GdipCreatePen1(gp_argb(color), width, GP_UNIT_PIXEL, &pen) == GP_OK && pen) {
+    GdipSetPenStartCap(pen, GP_CAP_ROUND);
+    GdipSetPenEndCap(pen, GP_CAP_ROUND);
+    GdipSetPenLineJoin(pen, GP_JOIN_ROUND);
+  }
+  return pen;
+}
+
+static void gp_line(HDC dc, int x1, int y1, int x2, int y2,
+    COLORREF color, REAL width) {
+  GpGraphics *g = gp_begin(dc);
+  if (!g) return;
+  GpPen *pen = gp_make_pen(color, width);
+  if (pen) {
+    GdipDrawLine(g, pen, (REAL)x1, (REAL)y1, (REAL)x2, (REAL)y2);
+    GdipDeletePen(pen);
+  }
+  GdipDeleteGraphics(g);
+}
+
+static void gp_lines(HDC dc, const POINT *pts, int count,
+    COLORREF color, REAL width) {
+  GpGraphics *g = gp_begin(dc);
+  if (!g || !pts || count < 2) { if (g) GdipDeleteGraphics(g); return; }
+  GpPointF *fp = (GpPointF *)malloc((size_t)count * sizeof(GpPointF));
+  if (fp) {
+    for (int i = 0; i < count; i++) {
+      fp[i].X = (REAL)pts[i].x;
+      fp[i].Y = (REAL)pts[i].y;
+    }
+    GpPen *pen = gp_make_pen(color, width);
+    if (pen) {
+      GdipDrawLines(g, pen, fp, count);
+      GdipDeletePen(pen);
+    }
+    free(fp);
+  }
+  GdipDeleteGraphics(g);
+}
+
+static void gp_round_outline(HDC dc, RECT r, int radius,
+    COLORREF color, REAL width) {
+  int w = r.right - r.left, h = r.bottom - r.top;
+  if (w <= 0 || h <= 0) return;
+  GpGraphics *g = gp_begin(dc);
+  if (!g) return;
+  REAL rad = radius > 0 ? (REAL)radius - 0.5f : 0.0f;
+  GpPath *p = gp_round_path((REAL)r.left + 0.5f, (REAL)r.top + 0.5f,
+      (REAL)w - 1.0f, (REAL)h - 1.0f, rad);
+  GpPen *pen = gp_make_pen(color, width);
+  if (p && pen) GdipDrawPath(g, pen, p);
+  if (pen) GdipDeletePen(pen);
+  if (p) GdipDeletePath(p);
+  GdipDeleteGraphics(g);
 }
 
 static void hline(HDC dc, int x, int y, int width, COLORREF color) {
@@ -450,195 +622,28 @@ static COLORREF mix_color(COLORREF a, COLORREF b, int percent) {
   return RGB(r, g, bl);
 }
 
-/* Supersampled drawing canvas. GDI shape primitives have no anti-aliasing,
-   so shapes are rendered at 4x into an offscreen surface and scaled back
-   down with HALFTONE. Pills, switch tracks and dots stay smooth at every
-   DPI instead of showing 1px staircase corners. */
-typedef struct {
-  HDC target, mem;
-  HBITMAP bmp, old_bmp;
-  RECT r;
-  int scale;
-  BOOL ok;
-} SsCanvas;
-
-static void ss_end(SsCanvas *c) {
-  if (!c->mem) return;
-  if (c->ok) {
-    int w = c->r.right - c->r.left, h = c->r.bottom - c->r.top;
-    int old_mode = SetStretchBltMode(c->target, HALFTONE);
-    SetBrushOrgEx(c->target, 0, 0, NULL);
-    StretchBlt(c->target, c->r.left, c->r.top, w, h,
-        c->mem, 0, 0, w * c->scale, h * c->scale, SRCCOPY);
-    SetStretchBltMode(c->target, old_mode);
-  }
-  SelectObject(c->mem, c->old_bmp);
-  DeleteDC(c->mem);
-  DeleteObject(c->bmp);
-  ZeroMemory(c, sizeof(*c));
-}
-
-static BOOL ss_begin(SsCanvas *c, HDC dc, RECT r, int scale) {
-  ZeroMemory(c, sizeof(*c));
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return FALSE;
-  c->target = dc;
-  c->r = r;
-  c->scale = scale < 2 ? 2 : scale;
-  BITMAPINFO bi;
-  ZeroMemory(&bi, sizeof(bi));
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = w * c->scale;
-  bi.bmiHeader.biHeight = -(h * c->scale);
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-  void *bits = NULL;
-  c->bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-  if (!c->bmp) return FALSE;
-  c->mem = CreateCompatibleDC(dc);
-  if (!c->mem) {
-    DeleteObject(c->bmp);
-    ZeroMemory(c, sizeof(*c));
-    return FALSE;
-  }
-  c->old_bmp = (HBITMAP)SelectObject(c->mem, c->bmp);
-  SetStretchBltMode(c->mem, HALFTONE);
-  SetBrushOrgEx(c->mem, 0, 0, NULL);
-  if (!StretchBlt(c->mem, 0, 0, w * c->scale, h * c->scale,
-          dc, r.left, r.top, w, h, SRCCOPY)) {
-    ss_end(c);
-    return FALSE;
-  }
-  c->ok = TRUE;
-  return TRUE;
-}
-
-/* GDI-only fallback. The 1px pen is inset by one whole pixel (the closest
-   non-fractional match to 0.5px) so its centre and the rounded corners stay
-   inside the widget rect instead of being clipped by the child clip region. */
-static void round_panel_fallback(HDC dc, RECT r, int radius, COLORREF backdrop,
-    COLORREF fill, COLORREF edge) {
-  HBRUSH bg = CreateSolidBrush(backdrop);
-  FillRect(dc, &r, bg);
-  DeleteObject(bg);
-  RECT ir = { r.left, r.top, r.right - 1, r.bottom - 1 };
-  int w = ir.right - ir.left, h = ir.bottom - ir.top;
-  if (w <= 0 || h <= 0) return;
-  int d = radius * 2 - 2;
-  if (d > w) d = w;
-  if (d > h) d = h;
-  if (d < 1) d = 1;
-  HBRUSH b = CreateSolidBrush(fill);
-  HPEN p = CreatePen(PS_SOLID, 1, edge);
-  HGDIOBJ ob = SelectObject(dc, b);
-  HGDIOBJ op = SelectObject(dc, p);
-  RoundRect(dc, ir.left, ir.top, ir.right, ir.bottom, d, d);
-  SelectObject(dc, op);
-  SelectObject(dc, ob);
-  DeleteObject(p);
-  DeleteObject(b);
-}
-
-static void aa_widget(HDC dc, RECT r, int radius, COLORREF backdrop,
-    COLORREF fill, COLORREF edge) {
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  int scale = (w * h <= 80000) ? 4 : 2; /* cap offscreen memory on large cards */
-  int ww = w * scale, hh = h * scale;
-  BITMAPINFO bi;
-  ZeroMemory(&bi, sizeof(bi));
-  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  bi.bmiHeader.biWidth = ww;
-  bi.bmiHeader.biHeight = -hh;
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-  void *bits = NULL;
-  HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-  if (!bmp) {
-    round_panel_fallback(dc, r, radius, backdrop, fill, edge);
-    return;
-  }
-  HDC mem = CreateCompatibleDC(dc);
-  if (!mem) {
-    DeleteObject(bmp);
-    round_panel_fallback(dc, r, radius, backdrop, fill, edge);
-    return;
-  }
-  HGDIOBJ old = SelectObject(mem, bmp);
-  RECT full = { 0, 0, ww, hh };
-  HBRUSH bb = CreateSolidBrush(backdrop);
-  FillRect(mem, &full, bb);
-  DeleteObject(bb);
-  int d = radius * 2 * scale;
-  if (d > ww) d = ww;
-  if (d > hh) d = hh;
-  if (d < 1) d = 1;
-  /* Solid interior first; the thick pen hides the raw scaled edge. */
-  HBRUSH fb = CreateSolidBrush(fill);
-  HPEN fp = CreatePen(PS_SOLID, 1, fill);
-  HGDIOBJ ob = SelectObject(mem, fb), op = SelectObject(mem, fp);
-  RoundRect(mem, 0, 0, ww, hh, d, d);
-  SelectObject(mem, op); SelectObject(mem, ob);
-  DeleteObject(fp); DeleteObject(fb);
-  /* Final 1px stroke inset by half its scaled width. Shrink the inset path's
-     radius by that same inset so the outer curve matches the fill exactly and
-     the curved ends cannot clip or jag inside the widget/child clip rect. */
-  int inset = scale / 2;
-  int stroke_d = d > scale ? d - scale : 1;
-  HPEN ep = CreatePen(PS_SOLID, scale, edge);
-  op = SelectObject(mem, ep);
-  ob = SelectObject(mem, GetStockObject(HOLLOW_BRUSH));
-  RoundRect(mem, inset, inset, ww - inset, hh - inset, stroke_d, stroke_d);
-  SelectObject(mem, ob); SelectObject(mem, op);
-  DeleteObject(ep);
-  int old_mode = SetStretchBltMode(dc, HALFTONE);
-  SetBrushOrgEx(dc, 0, 0, NULL);
-  StretchBlt(dc, r.left, r.top, w, h, mem, 0, 0, ww, hh, SRCCOPY);
-  SetStretchBltMode(dc, old_mode);
-  SelectObject(mem, old);
-  DeleteDC(mem);
-  DeleteObject(bmp);
-}
-
 /* Inset control sitting on a panel surface. */
 static void round_panel(HDC dc, RECT r, int radius, COLORREF fill,
     COLORREF edge) {
   aa_widget(dc, r, radius, CLR_PANEL, fill, edge);
 }
 
-/* Idle/state pill: one AA capsule with an inset 0.5px / 1px CLR_BORDER stroke.
-   Drawn once via aa_widget so rounded ends never clip or double-step. */
+/* Idle/state pill: full-capsule AA surface with an inset 0.5f 1px stroke. */
 static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
-  int radius = (r.bottom - r.top) / 2;
-  aa_widget(dc, r, radius, CLR_BG, fill, edge);
+  aa_widget(dc, r, -1, CLR_BG, fill, edge);
 }
 
 static void fill_circle(HDC dc, RECT r, COLORREF color) {
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w <= 0 || h <= 0) return;
-  SsCanvas c;
-  if (!ss_begin(&c, dc, r, 4)) {
-    HBRUSH b = CreateSolidBrush(color);
-    HGDIOBJ ob = SelectObject(dc, b);
-    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
-    Ellipse(dc, r.left, r.top, r.right, r.bottom);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-    DeleteObject(b);
-    return;
+  GpGraphics *g = gp_begin(dc);
+  if (!g) return;
+  GpSolidFill *b = NULL;
+  if (GdipCreateSolidFill(gp_argb(color), &b) == GP_OK && b) {
+    GdipFillEllipse(g, b, (REAL)r.left, (REAL)r.top, (REAL)w, (REAL)h);
+    GdipDeleteBrush((GpBrush *)b);
   }
-  HBRUSH b = CreateSolidBrush(color);
-  HPEN p = CreatePen(PS_SOLID, c.scale, color);
-  HGDIOBJ ob = SelectObject(c.mem, b);
-  HGDIOBJ op = SelectObject(c.mem, p);
-  Ellipse(c.mem, 0, 0, w * c.scale, h * c.scale);
-  SelectObject(c.mem, op);
-  SelectObject(c.mem, ob);
-  DeleteObject(p);
-  DeleteObject(b);
-  ss_end(&c);
+  GdipDeleteGraphics(g);
 }
 
 static COLORREF status_color(int tone) {
@@ -2847,30 +2852,30 @@ static void paint(HDC dc, RECT client) {
   }
 
 
-  /* Every card is one single-pass AA surface (fill + identical 1px stroke),
-     painted before its contents so no corner is overwritten or re-stroked. */
-  aa_widget(dc, A.rc_toolbar, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
+  /* Every card is one single-pass GDI+ AA surface (10px radius, subtle 1px
+     inset stroke), painted before its contents so no corner is overwritten. */
+  aa_widget(dc, A.rc_toolbar, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
 
   if (A.find_open) {
-    aa_widget(dc, A.rc_find, S(8), CLR_BG, CLR_PANEL2, CLR_BORDER);
+    aa_widget(dc, A.rc_find, radius_card(), CLR_BG, CLR_PANEL2, CLR_BORDER);
     RECT flabel = { A.rc_find.left + S(10), A.rc_find.top,
                     A.rc_find.left + S(42), A.rc_find.bottom };
     draw_str(dc, L"Find", flabel, A.f_chip, CLR_MUTED,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  aa_widget(dc, A.rc_editor, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
+  aa_widget(dc, A.rc_editor, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   /* Gutter separator: runs cleanly from top to bottom inner edge of editor. */
   vline(dc, A.rc_gutter.right, A.rc_editor.top + 1,
-        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_BORDER);
+        A.rc_editor.bottom - A.rc_editor.top - 2, CLR_DIVIDER);
 
-  aa_widget(dc, A.rc_card, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
+  aa_widget(dc, A.rc_card, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   if (A.rc_hot.left > A.rc_msg.right) {
     vline(dc, (A.rc_msg.right + A.rc_hot.left) / 2, A.rc_card.top + sep,
-          A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_BORDER);
+          A.rc_card.bottom - A.rc_card.top - sep * 2, CLR_DIVIDER);
   } else if (A.rc_hot.top > A.rc_msg.bottom) {
     hline(dc, A.rc_card.left + sep, (A.rc_msg.bottom + A.rc_hot.top) / 2,
-          A.rc_card.right - A.rc_card.left - sep * 2, CLR_BORDER);
+          A.rc_card.right - A.rc_card.left - sep * 2, CLR_DIVIDER);
   }
 
   int label_y = A.rc_loops.top - label_draw_h - S(2);
@@ -2892,15 +2897,11 @@ static void paint(HDC dc, RECT client) {
   draw_str(dc, L"Delay", sr, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  /* All four numeric inputs share identical styling so values read consistently. */
-  fill_rect(dc, A.rc_loops, A.b_edit);
-  flat_frame(dc, A.rc_loops, CLR_BORDER);
-  fill_rect(dc, A.rc_seconds, A.b_edit);
-  flat_frame(dc, A.rc_seconds, CLR_BORDER);
-  fill_rect(dc, A.rc_stop_mins, A.b_edit);
-  flat_frame(dc, A.rc_stop_mins, CLR_BORDER);
-  fill_rect(dc, A.rc_stop_msgs, A.b_edit);
-  flat_frame(dc, A.rc_stop_msgs, CLR_BORDER);
+  /* All four numeric inputs: 6px AA inset border over the child EDIT's plate. */
+  aa_border(dc, A.rc_loops, radius_ctrl(), CLR_BORDER);
+  aa_border(dc, A.rc_seconds, radius_ctrl(), CLR_BORDER);
+  aa_border(dc, A.rc_stop_mins, radius_ctrl(), CLR_BORDER);
+  aa_border(dc, A.rc_stop_msgs, radius_ctrl(), CLR_BORDER);
 
   const wchar_t *hot_names[4] = { L"Start", L"Stop", L"Pause", L"Resume" };
   int hot_ids[4] = { ID_HOT_START, ID_HOT_STOP, ID_HOT_PAUSE, ID_HOT_RESUME };
@@ -3177,7 +3178,7 @@ static void paint_pool_buffered(LPDRAWITEMSTRUCT d, BOOL pressed) {
       COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16)
           : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
       COLORREF accent = (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER;
-      aa_widget(mem, mr, S(6), CLR_PANEL, fill, accent);
+      aa_widget(mem, mr, radius_ctrl(), CLR_PANEL, fill, accent);
       RECT tr = { S(10), 0, w - S(22), h };
       int stats_w = text_w(mem, A.f_sub, stats);
       int stats_right = w - S(24);
@@ -3191,14 +3192,11 @@ static void paint_pool_buffered(LPDRAWITEMSTRUCT d, BOOL pressed) {
       draw_str(mem, label, tr, A.f_body, CLR_TEXT,
           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       int cx = w - S(12), cy = h / 2;
-      HPEN pen = CreatePen(PS_SOLID, S(1),
-          (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED);
-      HGDIOBJ op = SelectObject(mem, pen);
-      MoveToEx(mem, cx - S(3), cy - S(1), NULL);
-      LineTo(mem, cx, cy + S(2));
-      LineTo(mem, cx + S(3), cy - S(1));
-      SelectObject(mem, op);
-      DeleteObject(pen);
+      POINT chev[3] = {
+        { cx - S(3), cy - S(1) }, { cx, cy + S(2) }, { cx + S(3), cy - S(1) }
+      };
+      gp_lines(mem, chev, 3,
+          (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED, (REAL)S(1));
       SelectObject(mem, old);
       DeleteDC(mem);
       A.pool_cache_sel = sel;
@@ -3222,8 +3220,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   if (d->CtlID == ID_PROGRESS) {
     RECT r = d->rcItem;
     if (r.bottom - r.top <= 1) return;
-    fill_rect(dc, r, A.b_bg);
-    flat_frame(dc, r, CLR_BORDER);
+    aa_widget(dc, r, radius_ctrl(), CLR_BG, CLR_EDIT, CLR_BORDER);
     RECT inner = { r.left + 1, r.top + 1, r.right - 1, r.bottom - 1 };
     if (inner.right <= inner.left) return;
     if (A.progress_marquee) {
@@ -3260,16 +3257,15 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     b.right = b.left + box;
     b.bottom = b.top + box;
     BOOL on = is_checked(d->hwndItem);
-    fill_rect(dc, b, on ? A.b_accent : A.b_bg);
-    flat_frame(dc, b, on ? CLR_ACCENT : CLR_BORDER);
+    aa_widget(dc, b, S(4), pressed ? CLR_PANEL2 : CLR_PANEL,
+        on ? CLR_ACCENT : CLR_EDIT, on ? CLR_ACCENT : CLR_BORDER);
     if (on) {
-      HPEN pen = CreatePen(PS_SOLID, S(2), CLR_DARK);
-      HGDIOBJ op = SelectObject(dc, pen);
-      MoveToEx(dc, b.left + S(3), b.top + S(7), NULL);
-      LineTo(dc, b.left + S(6), b.top + S(10));
-      LineTo(dc, b.left + S(11), b.top + S(4));
-      SelectObject(dc, op);
-      DeleteObject(pen);
+      POINT chk[3] = {
+        { b.left + S(3), b.top + S(7) },
+        { b.left + S(6), b.top + S(10) },
+        { b.left + S(11), b.top + S(4) }
+      };
+      gp_lines(dc, chk, 3, CLR_DARK, (REAL)S(2));
     }
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
@@ -3288,7 +3284,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     COLORREF edge = g_click_on ? CLR_ACCENT
         : (hot ? mix_color(CLR_BORDER, CLR_ACCENT, 65) : CLR_BORDER);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    round_panel(dc, d->rcItem, S(6), fill, edge);
+    round_panel(dc, d->rcItem, radius_ctrl(), fill, edge);
 
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
@@ -3314,7 +3310,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     BOOL hot = A.hover_ctl == (int)d->CtlID;
     COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2);
     COLORREF edge = (open || hot) ? CLR_ACCENT : CLR_BORDER;
-    round_panel(dc, d->rcItem, S(6), fill, edge);
+    round_panel(dc, d->rcItem, radius_ctrl(), fill, edge);
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
@@ -3323,13 +3319,11 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), (open || hot) ? CLR_ACCENT : CLR_MUTED);
-    HGDIOBJ op = SelectObject(dc, pen);
-    MoveToEx(dc, cx - S(3), cy - S(1), NULL);
-    LineTo(dc, cx, cy + S(2));
-    LineTo(dc, cx + S(3), cy - S(1));
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    POINT chev[3] = {
+      { cx - S(3), cy - S(1) }, { cx, cy + S(2) }, { cx + S(3), cy - S(1) }
+    };
+    gp_lines(dc, chev, 3, (open || hot) ? CLR_ACCENT : CLR_MUTED,
+        (REAL)S(1));
     return;
   }
 
@@ -3342,20 +3336,21 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     if (ui < 0) ui = 0;
     if (ui > 5) ui = 5;
     COLORREF fill = dim ? mix_color(CLR_PANEL2, CLR_PANEL, 50) : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : ((hot || open) ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
-    round_panel(dc, d->rcItem, S(6), fill, dim ? mix_color(CLR_BORDER, CLR_BG, 40) : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
+    round_panel(dc, d->rcItem, radius_ctrl(), fill,
+        dim ? mix_color(CLR_BORDER, CLR_BG, 40)
+            : ((hot || open) ? CLR_ACCENT : CLR_BORDER));
     RECT tr = { d->rcItem.left + S(10), d->rcItem.top,
                 d->rcItem.right - S(22), d->rcItem.bottom };
     draw_str(dc, UNIT_NAMES[ui], tr, A.f_body, dim ? CLR_FAINT : CLR_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     int cx = d->rcItem.right - S(12);
     int cy = (d->rcItem.top + d->rcItem.bottom) / 2;
-    HPEN pen = CreatePen(PS_SOLID, S(1), dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_MUTED));
-    HGDIOBJ op = SelectObject(dc, pen);
-    MoveToEx(dc, cx - S(3), cy - S(1), NULL);
-    LineTo(dc, cx, cy + S(2));
-    LineTo(dc, cx + S(3), cy - S(1));
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    POINT chev[3] = {
+      { cx - S(3), cy - S(1) }, { cx, cy + S(2) }, { cx + S(3), cy - S(1) }
+    };
+    gp_lines(dc, chev, 3,
+        dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_MUTED),
+        (REAL)S(1));
     return;
   }
 
@@ -3371,7 +3366,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18)
         : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2);
     COLORREF edge = (hot || pressed) ? CLR_ACCENT : CLR_BORDER;
-    aa_widget(dc, d->rcItem, S(6), CLR_BG, fill, edge);
+    aa_widget(dc, d->rcItem, radius_ctrl(), CLR_BG, fill, edge);
     wchar_t label[8];
     GetWindowTextW(d->hwndItem, label, 8);
     draw_str(dc, label, d->rcItem, A.f_button, pressed ? CLR_TEXT : (hot ? CLR_TEXT : CLR_MUTED),
@@ -3388,7 +3383,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         : d->CtlID == ID_HOT_PAUSE ? A.hot_pause_ok : A.hot_resume_ok;
     COLORREF edge = capturing ? CLR_ACCENT : (hot ? CLR_ACCENT : CLR_BORDER);
     COLORREF fill = capturing ? CLR_ACCENT_SOFT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
-    round_panel(dc, d->rcItem, S(7), fill, edge);
+    round_panel(dc, d->rcItem, radius_ctrl(), fill, edge);
     wchar_t hot_label[96];
     GetWindowTextW(d->hwndItem, hot_label, 96);
     RECT tr = d->rcItem;
@@ -3408,7 +3403,8 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
   COLORREF fill = capturing ? CLR_ACCENT : (pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 18) : (hot ? mix_color(CLR_PANEL2, CLR_TEXT, 6) : CLR_PANEL2));
   COLORREF border = capturing ? CLR_ACCENT : (hot ? (is_clear ? mix_color(CLR_BORDER, CLR_DANGER, 35) : CLR_ACCENT) : CLR_BORDER);
   COLORREF fg = capturing ? CLR_DARK : (is_clear && hot ? mix_color(CLR_TEXT, CLR_DANGER, 25) : CLR_TEXT);
-  aa_widget(dc, d->rcItem, S(6), on_find ? CLR_PANEL2 : CLR_PANEL, fill, border);
+  aa_widget(dc, d->rcItem, radius_ctrl(),
+      on_find ? CLR_PANEL2 : CLR_PANEL, fill, border);
   draw_str(dc, label, d->rcItem, A.f_button, fg,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
@@ -3488,8 +3484,7 @@ static void confirm_layout(HWND hwnd) {
 
 static void confirm_paint(HWND hwnd, HDC dc, RECT client) {
   confirm_layout(hwnd);
-  fill_rect(dc, client, A.b_panel);
-  flat_frame(dc, client, CLR_BORDER);
+  aa_widget(dc, client, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   int pad = S(18);
   HICON icon = LoadIconW(NULL, confirm_danger ? IDI_WARNING : IDI_INFORMATION);
   if (icon) DrawIconEx(dc, pad, pad + S(1), icon, S(20), S(20), 0, NULL, DI_NORMAL);
@@ -3500,12 +3495,11 @@ static void confirm_paint(HWND hwnd, HDC dc, RECT client) {
   draw_str(dc, confirm_body, body, A.f_body, CLR_MUTED,
       DT_LEFT | DT_TOP | DT_WORDBREAK);
   hline(dc, pad, confirm_rc_cancel.top - S(12),
-        client.right - pad * 2, CLR_BORDER);
+        client.right - pad * 2, CLR_DIVIDER);
 
   BOOL cancel_hot = confirm_hover == 0;
   BOOL cancel_focus = confirm_focus == 0;
-  fill_rect(dc, confirm_rc_cancel, A.b_panel2);
-  flat_frame(dc, confirm_rc_cancel,
+  aa_widget(dc, confirm_rc_cancel, radius_ctrl(), CLR_PANEL, CLR_PANEL2,
       cancel_focus ? CLR_ACCENT : (cancel_hot ? CLR_MUTED : CLR_BORDER));
   draw_str(dc, L"Cancel", confirm_rc_cancel, A.f_button, CLR_TEXT,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -3513,8 +3507,8 @@ static void confirm_paint(HWND hwnd, HDC dc, RECT client) {
   BOOL clear_hot = confirm_hover == 1;
   BOOL clear_focus = confirm_focus == 1;
   COLORREF accept_color = confirm_danger ? CLR_DANGER : CLR_TEXT;
-  fill_rect(dc, confirm_rc_clear, clear_hot && confirm_danger ? A.b_danger_bg : A.b_panel2);
-  flat_frame(dc, confirm_rc_clear,
+  aa_widget(dc, confirm_rc_clear, radius_ctrl(), CLR_PANEL,
+      clear_hot && confirm_danger ? CLR_DANGER_BG : CLR_PANEL2,
       clear_focus ? CLR_ACCENT : (clear_hot ? accept_color : CLR_BORDER));
   draw_str(dc, confirm_accept, confirm_rc_clear, A.f_button, accept_color,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -4401,8 +4395,7 @@ static void pool_name_accept(HWND hwnd) {
 
 static void pool_name_paint(HWND hwnd, HDC dc, RECT client) {
   pool_name_layout(hwnd);
-  fill_rect(dc, client, A.b_panel);
-  flat_frame(dc, client, CLR_BORDER);
+  aa_widget(dc, client, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   int pad = S(18);
   RECT title = { pad, pad, client.right - pad, pad + S(24) };
   draw_str(dc, pool_name_title, title, A.f_title, CLR_TEXT,
@@ -4410,8 +4403,7 @@ static void pool_name_paint(HWND hwnd, HDC dc, RECT client) {
   RECT label = { pad, pad + S(32), client.right - pad, pad + S(50) };
   draw_str(dc, L"Name", label, A.f_sub, CLR_MUTED,
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-  fill_rect(dc, pool_name_edit_rc, A.b_bg);
-  flat_frame(dc, pool_name_edit_rc,
+  aa_widget(dc, pool_name_edit_rc, radius_ctrl(), CLR_PANEL, CLR_EDIT,
       pool_name_error ? CLR_DANGER : CLR_BORDER);
   RECT err = { pad, pool_name_edit_rc.bottom + S(4), client.right - pad,
                pool_name_edit_rc.bottom + S(20) };
@@ -4421,15 +4413,16 @@ static void pool_name_paint(HWND hwnd, HDC dc, RECT client) {
   }
 
   BOOL cancel_hot = pool_name_hover == 1;
-  fill_rect(dc, pool_name_cancel_rc, A.b_panel2);
-  flat_frame(dc, pool_name_cancel_rc, cancel_hot ? CLR_MUTED : CLR_BORDER);
+  aa_widget(dc, pool_name_cancel_rc, radius_ctrl(), CLR_PANEL, CLR_PANEL2,
+      cancel_hot ? CLR_MUTED : CLR_BORDER);
   draw_str(dc, L"Cancel", pool_name_cancel_rc, A.f_button, CLR_TEXT,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
   BOOL ok_hot = pool_name_hover == 2;
-  fill_rect(dc, pool_name_ok_rc, ok_hot ? A.b_accent_press : A.b_accent);
-  flat_frame(dc, pool_name_ok_rc, CLR_ACCENT);
-  draw_str(dc, L"OK", pool_name_ok_rc, A.f_button, CLR_TEXT,
+  aa_widget(dc, pool_name_ok_rc, radius_ctrl(), CLR_PANEL, CLR_PANEL2,
+      ok_hot ? CLR_ACCENT : CLR_BORDER);
+  draw_str(dc, L"OK", pool_name_ok_rc, A.f_button,
+      ok_hot ? CLR_TEXT : CLR_MUTED,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -4619,7 +4612,7 @@ static void pool_row_icon_rects(RECT row, RECT *ren, RECT *dup, RECT *del) {
 }
 
 static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
-  aa_widget(dc, rc, S(6), CLR_PANEL, CLR_PANEL, CLR_BORDER);
+  aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   int pad = S(6);
   int scroll = g_pool_count > pool_visible_rows;
   for (int i = pool_scroll;
@@ -4648,31 +4641,25 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
     BOOL del_hot = hover && pool_action == 3;
     if (dup_hot) fill_rect(dc, dup, A.b_accent_soft);
     if (del_hot) fill_rect(dc, del, A.b_danger_bg);
-    HPEN pen = CreatePen(PS_SOLID, S(1), dup_hot ? CLR_ACCENT : CLR_FAINT);
-    HGDIOBJ op = SelectObject(dc, pen);
-    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    COLORREF dup_ink = dup_hot ? CLR_ACCENT : CLR_FAINT;
     int mx = (dup.left + dup.right) / 2;
     int my = (dup.top + dup.bottom) / 2;
-    RoundRect(dc, mx - S(4), my - S(2), mx + S(2), my + S(4), S(2), S(2));
-    RoundRect(dc, mx - S(1), my - S(4), mx + S(5), my + S(2), S(2), S(2));
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    RECT d1 = { mx - S(4), my - S(2), mx + S(2), my + S(4) };
+    RECT d2 = { mx - S(1), my - S(4), mx + S(5), my + S(2) };
+    gp_round_outline(dc, d1, S(2), dup_ink, (REAL)S(1));
+    gp_round_outline(dc, d2, S(2), dup_ink, (REAL)S(1));
 
-    pen = CreatePen(PS_SOLID, S(1), del_hot ? CLR_DANGER : CLR_FAINT);
-    op = SelectObject(dc, pen);
+    COLORREF del_ink = del_hot ? CLR_DANGER : CLR_FAINT;
     mx = (del.left + del.right) / 2;
     my = (del.top + del.bottom) / 2;
-    MoveToEx(dc, mx - S(3), my - S(3), NULL);
-    LineTo(dc, mx + S(3), my + S(3));
-    MoveToEx(dc, mx + S(3), my - S(3), NULL);
-    LineTo(dc, mx - S(3), my + S(3));
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    gp_line(dc, mx - S(3), my - S(3), mx + S(3), my + S(3),
+        del_ink, (REAL)S(1));
+    gp_line(dc, mx + S(3), my - S(3), mx - S(3), my + S(3),
+        del_ink, (REAL)S(1));
 
     if (i + 1 < pool_scroll + pool_visible_rows && i + 1 < g_pool_count)
       hline(dc, row.left + S(10), row.bottom,
-          row.right - row.left - S(20), CLR_BORDER);
+          row.right - row.left - S(20), CLR_DIVIDER);
   }
 
   RECT foot = { 1, pool_footer_y, rc.right - 1, pool_footer_y + S(34) };
@@ -5287,7 +5274,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
-      aa_widget(dc, rc, S(6), CLR_PANEL, CLR_PANEL, CLR_BORDER);
+      aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
       int row_h = unit_row_height();
       int cur = unit_popup_index();
       int hov = *unit_hover_slot();
@@ -5303,7 +5290,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             i == cur ? CLR_TEXT : CLR_MUTED,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if (i < 5)
-          hline(dc, r.left + S(8), r.bottom, r.right - r.left - S(16), CLR_BORDER);
+          hline(dc, r.left + S(8), r.bottom, r.right - r.left - S(16), CLR_DIVIDER);
       }
       EndPaint(hwnd, &ps);
       return 0;
@@ -5450,7 +5437,7 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
-      aa_widget(dc, rc, S(6), CLR_PANEL, CLR_PANEL, CLR_BORDER);
+      aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
       int row_h = choice_row_height();
       for (int i = 0; i < choice_count(); i++) {
         RECT row = { 1, 1 + i * row_h, rc.right - 1, 1 + (i + 1) * row_h };
@@ -5464,7 +5451,7 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             i == choice_current() ? CLR_TEXT : CLR_MUTED,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if (i + 1 < choice_count())
-          hline(dc, row.left + S(8), row.bottom, row.right - row.left - S(16), CLR_BORDER);
+          hline(dc, row.left + S(8), row.bottom, row.right - row.left - S(16), CLR_DIVIDER);
       }
       EndPaint(hwnd, &ps);
       return 0;
@@ -5748,8 +5735,7 @@ static void about_layout(HWND hwnd) {
 
 static void about_paint(HWND hwnd, HDC dc, RECT rc) {
   about_layout(hwnd);
-  fill_rect(dc, rc, A.b_panel);
-  flat_frame(dc, rc, CLR_BORDER);
+  aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   int pad = S(16);
 
   RECT title = { pad, S(12), rc.right - pad, S(38) };
@@ -5764,7 +5750,7 @@ static void about_paint(HWND hwnd, HDC dc, RECT rc) {
   draw_str(dc, status, note, A.f_sub, about_status_color(),
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-  hline(dc, pad, S(70), rc.right - pad * 2, CLR_BORDER);
+  hline(dc, pad, S(70), rc.right - pad * 2, CLR_DIVIDER);
 
   RECT slabel = { pad, S(78), rc.right - pad, S(94) };
   draw_str(dc, L"SHORTCUTS", slabel, A.f_chip, CLR_MUTED,
@@ -5781,7 +5767,7 @@ static void about_paint(HWND hwnd, HDC dc, RECT rc) {
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
   }
 
-  hline(dc, pad, S(162), rc.right - pad * 2, CLR_BORDER);
+  hline(dc, pad, S(162), rc.right - pad * 2, CLR_DIVIDER);
   RECT wlabel = { pad, S(170), rc.right - pad, S(186) };
   wchar_t wtitle[64];
   StringCchPrintfW(wtitle, 64, L"WHAT'S NEW IN %s", APP_VERSION);
@@ -5792,17 +5778,19 @@ static void about_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_TOP | DT_WORDBREAK);
 
   int footer_y = rc.bottom - S(46);
-  hline(dc, pad, footer_y, rc.right - pad * 2, CLR_BORDER);
-  fill_rect(dc, about_rc_check,
-      about_hover == 100 ? A.b_panel2 : A.b_bg);
-  flat_frame(dc, about_rc_check, CLR_BORDER);
+  hline(dc, pad, footer_y, rc.right - pad * 2, CLR_DIVIDER);
+  BOOL check_hot = about_hover == 100;
+  aa_widget(dc, about_rc_check, radius_ctrl(), CLR_PANEL,
+      check_hot ? CLR_PANEL2 : CLR_EDIT,
+      check_hot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, L"Check now", about_rc_check, A.f_button,
-      about_hover == 100 ? CLR_TEXT : CLR_MUTED,
+      check_hot ? CLR_TEXT : CLR_MUTED,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-  fill_rect(dc, about_rc_close,
-      about_hover == 101 ? A.b_accent_press : A.b_accent);
-  flat_frame(dc, about_rc_close, CLR_ACCENT);
-  draw_str(dc, L"Done", about_rc_close, A.f_button, CLR_TEXT,
+  BOOL close_hot = about_hover == 101;
+  aa_widget(dc, about_rc_close, radius_ctrl(), CLR_PANEL, CLR_PANEL2,
+      close_hot ? CLR_ACCENT : CLR_BORDER);
+  draw_str(dc, L"Done", about_rc_close, A.f_button,
+      close_hot ? CLR_TEXT : CLR_MUTED,
       DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -6198,7 +6186,7 @@ static void click_layout(HWND hwnd) {
 static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   (void)hwnd;
   /* One single-pass AA card surface with the shared inset border helper. */
-  aa_widget(dc, rc, S(8), CLR_BG, CLR_PANEL, CLR_BORDER);
+  aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
   int pad = S(16);
 
   RECT title = { pad, S(10), rc.right - pad, S(34) };
@@ -6220,16 +6208,15 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   int box = S(14);
   RECT b = { click_rc_enable.left, click_rc_enable.top + S(6),
              click_rc_enable.left + box, click_rc_enable.top + S(6) + box };
-  aa_widget(dc, b, S(3), CLR_PANEL, g_click_on ? CLR_ACCENT : CLR_EDIT,
+  aa_widget(dc, b, S(4), CLR_PANEL, g_click_on ? CLR_ACCENT : CLR_EDIT,
       g_click_on ? CLR_ACCENT : CLR_BORDER);
   if (g_click_on) {
-    HPEN pen = CreatePen(PS_SOLID, S(2), CLR_DARK);
-    HGDIOBJ op = SelectObject(dc, pen);
-    MoveToEx(dc, b.left + S(3), b.top + S(7), NULL);
-    LineTo(dc, b.left + S(6), b.top + S(10));
-    LineTo(dc, b.left + S(11), b.top + S(4));
-    SelectObject(dc, op);
-    DeleteObject(pen);
+    POINT chk[3] = {
+      { b.left + S(3), b.top + S(7) },
+      { b.left + S(6), b.top + S(10) },
+      { b.left + S(11), b.top + S(4) }
+    };
+    gp_lines(dc, chk, 3, CLR_DARK, (REAL)S(2));
   }
   RECT el = { b.right + S(8), click_rc_enable.top, click_rc_enable.right,
               click_rc_enable.bottom };
@@ -6240,7 +6227,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
   /* Step list */
-  aa_widget(dc, click_rc_list, S(6), CLR_PANEL, CLR_EDIT, CLR_BORDER);
+  aa_widget(dc, click_rc_list, radius_ctrl(), CLR_PANEL, CLR_EDIT, CLR_BORDER);
   if (g_click_count == 0) {
     RECT empty = click_rc_list;
     empty.left += S(12);
@@ -6267,17 +6254,16 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
     int cb = S(13);
     RECT box2 = { row.left + S(9), row.top + (row.bottom - row.top - cb) / 2,
                   row.left + S(9) + cb, row.top + (row.bottom - row.top - cb) / 2 + cb };
-    aa_widget(dc, box2, S(3), row_fill,
+    aa_widget(dc, box2, S(4), row_fill,
         s->enabled ? CLR_ACCENT : CLR_EDIT,
         s->enabled ? CLR_ACCENT : CLR_BORDER);
     if (s->enabled) {
-      HPEN pen = CreatePen(PS_SOLID, S(2), CLR_DARK);
-      HGDIOBJ op = SelectObject(dc, pen);
-      MoveToEx(dc, box2.left + S(3), box2.top + S(6), NULL);
-      LineTo(dc, box2.left + S(5), box2.top + S(9));
-      LineTo(dc, box2.left + S(10), box2.top + S(3));
-      SelectObject(dc, op);
-      DeleteObject(pen);
+      POINT chk[3] = {
+        { box2.left + S(3), box2.top + S(6) },
+        { box2.left + S(5), box2.top + S(9) },
+        { box2.left + S(10), box2.top + S(3) }
+      };
+      gp_lines(dc, chk, 3, CLR_DARK, (REAL)S(2));
     }
 
     wchar_t idxbuf[16];
@@ -6319,7 +6305,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   /* The numeric fields sit on dark plates with a crisp AA inset edge. */
   RECT fields[3] = { click_rc_x, click_rc_y, click_rc_delay };
   for (int i = 0; i < 3; i++) {
-    aa_widget(dc, fields[i], S(4), CLR_PANEL, CLR_EDIT, CLR_BORDER);
+    aa_border(dc, fields[i], radius_ctrl(), CLR_BORDER);
   }
 
   draw_str(dc, L"Trigger", click_rc_when_label, A.f_sub, CLR_MUTED,
@@ -6327,7 +6313,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   for (int i = 0; i < 3; i++) {
     BOOL selected = g_click_when == i;
     BOOL whot = click_hover == 40 + i;
-    round_panel(dc, click_rc_when[i], S(6),
+    round_panel(dc, click_rc_when[i], radius_ctrl(),
         selected ? CLR_ACCENT_SOFT : CLR_PANEL2,
         selected || whot ? CLR_ACCENT : CLR_BORDER);
     draw_str(dc, click_when_text(i), click_rc_when[i], A.f_sub,
@@ -6348,13 +6334,13 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
       DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
   BOOL uhot = click_hover == 21;
-  round_panel(dc, click_rc_unit, S(6), CLR_PANEL2,
+  round_panel(dc, click_rc_unit, radius_ctrl(), CLR_PANEL2,
       uhot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, g_click_unit ? L"s" : L"ms", click_rc_unit, A.f_button,
       uhot ? CLR_TEXT : CLR_MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
   BOOL cap_hot = click_hover == 22;
-  round_panel(dc, click_rc_capture, S(6),
+  round_panel(dc, click_rc_capture, radius_ctrl(),
       click_capture_armed ? CLR_ACCENT_SOFT : CLR_PANEL2,
       click_capture_armed || cap_hot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, click_capture_armed ? L"Press F8..." : L"Capture pointer",
@@ -6371,7 +6357,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   };
   for (int i = 0; i < 5; i++) {
     BOOL ah = click_hover == acts[i].id;
-    round_panel(dc, *acts[i].r, S(6), CLR_PANEL2,
+    round_panel(dc, *acts[i].r, radius_ctrl(), CLR_PANEL2,
         ah ? CLR_ACCENT : CLR_BORDER);
     draw_str(dc, acts[i].s, *acts[i].r, A.f_button,
         ah ? CLR_TEXT : CLR_MUTED,
@@ -6379,14 +6365,14 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
   }
 
   int footer_y = rc.bottom - S(50);
-  hline(dc, pad, footer_y, rc.right - pad * 2, CLR_BORDER);
+  hline(dc, pad, footer_y, rc.right - pad * 2, CLR_DIVIDER);
   RECT fhint = { pad, footer_y + S(10), click_rc_done.left - S(12),
                  footer_y + S(38) };
   draw_str(dc, L"Click a row to edit it. The checkbox enables or disables a step.",
       fhint, A.f_sub, CLR_FAINT, DT_LEFT | DT_VCENTER | DT_SINGLELINE |
       DT_END_ELLIPSIS);
   BOOL done_hot = click_hover == 35;
-  round_panel(dc, click_rc_done, S(6), CLR_PANEL2,
+  round_panel(dc, click_rc_done, radius_ctrl(), CLR_PANEL2,
       done_hot ? CLR_ACCENT : CLR_BORDER);
   draw_str(dc, L"Done", click_rc_done, A.f_button,
       done_hot ? CLR_TEXT : CLR_MUTED,
@@ -8235,6 +8221,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   (void)prev;
   (void)cmd;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  gp_startup();
   INITCOMMONCONTROLSEX icc;
   icc.dwSize = sizeof(icc);
   icc.dwICC = ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
@@ -8344,6 +8331,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
       CW_USEDEFAULT, CW_USEDEFAULT, 820, 700, NULL, NULL, inst, NULL);
   if (!hwnd) {
     if (SUCCEEDED(hrco)) CoUninitialize();
+    gp_shutdown();
     return 1;
   }
 
@@ -8359,5 +8347,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     DispatchMessageW(&msg);
   }
   if (SUCCEEDED(hrco)) CoUninitialize();
+  gp_shutdown();
   return (int)msg.wParam;
 }
