@@ -24,62 +24,129 @@
 #include <string.h>
 #include <math.h>
 #include <wincrypt.h>
-/* GDI+ flat C ABI. The Windows SDK's gdiplus headers are C++-only, so declare
-   the small subset used here directly (gdiplus.dll is an OS component). */
-typedef float REAL;
-typedef unsigned int ARGB;
-typedef void GpGraphics, GpPath, GpPen, GpBrush, GpSolidFill;
-typedef struct { REAL X, Y; } GpPointF;
-typedef struct {
-  UINT32 GdiplusVersion;
-  void *DebugEventCallback;
-  BOOL SuppressBackgroundThread;
-  BOOL SuppressExternalCodecs;
-} BlurtGdiplusInput;
+/* Direct2D + DirectWrite flat C ABI. The Windows SDK's D2D/DW headers are
+   C++-only for interface declarations, so declare the small COM subset used
+   here directly (vtable slots verified against d2d1.h / dwrite.h); d2d1.h
+   supplies the C-compatible value structs, enums and D2D1CreateFactory. */
+#include <d2d1.h>
 
-#define GP_OK 0
-enum {
-  GP_FILL_ALTERNATE = 0,
-  GP_UNIT_PIXEL = 2,
-  GP_CAP_ROUND = 2,
-  GP_JOIN_ROUND = 2,
-  GP_SMOOTH_AA = 4,
-  GP_PIXEL_HALF = 4,
-  GP_COMPOSITE_HQ = 2,
-  GP_INTERP_HQ_BICUBIC = 7,
-  GP_TEXT_AA_GRIDFIT = 3
+typedef IUnknown BlurtIU;
+typedef struct BlurtD2DFactory BlurtD2DFactory;
+typedef struct BlurtD2DRT BlurtD2DRT;
+typedef struct BlurtD2DDCRT BlurtD2DDCRT;
+typedef struct BlurtD2DBrush BlurtD2DBrush;
+typedef struct BlurtDWFactory BlurtDWFactory;
+typedef struct BlurtDWFormat BlurtDWFormat;
+typedef struct BlurtDWLayout BlurtDWLayout;
+
+struct BlurtD2DFactoryVtbl {
+  BlurtIU *pad[16];
+  HRESULT (WINAPI *CreateDCRenderTarget)(BlurtD2DFactory *,
+      const D2D1_RENDER_TARGET_PROPERTIES *, BlurtD2DDCRT **);
+  BlurtIU *pad2[3];
 };
+struct BlurtD2DFactory { const struct BlurtD2DFactoryVtbl *lpVtbl; };
 
-extern int WINAPI GdiplusStartup(ULONG_PTR *token,
-    const BlurtGdiplusInput *input, void *output);
-extern void WINAPI GdiplusShutdown(ULONG_PTR token);
-extern int WINAPI GdipCreateFromHDC(HDC, GpGraphics **);
-extern int WINAPI GdipDeleteGraphics(GpGraphics *);
-extern int WINAPI GdipSetSmoothingMode(GpGraphics *, int);
-extern int WINAPI GdipSetPixelOffsetMode(GpGraphics *, int);
-extern int WINAPI GdipSetCompositingQuality(GpGraphics *, int);
-extern int WINAPI GdipSetInterpolationMode(GpGraphics *, int);
-extern int WINAPI GdipSetTextRenderingHint(GpGraphics *, int);
-extern int WINAPI GdipCreatePath(int, GpPath **);
-extern int WINAPI GdipDeletePath(GpPath *);
-extern int WINAPI GdipAddPathRectangle(GpPath *, REAL, REAL, REAL, REAL);
-extern int WINAPI GdipAddPathArc(GpPath *, REAL, REAL, REAL, REAL, REAL, REAL);
-extern int WINAPI GdipClosePathFigure(GpPath *);
-extern int WINAPI GdipCreateSolidFill(ARGB, GpSolidFill **);
-extern int WINAPI GdipDeleteBrush(GpBrush *);
-extern int WINAPI GdipFillPath(GpGraphics *, GpBrush *, GpPath *);
-extern int WINAPI GdipFillEllipse(GpGraphics *, GpBrush *, REAL, REAL, REAL, REAL);
-extern int WINAPI GdipCreatePen1(ARGB, REAL, int, GpPen **);
-extern int WINAPI GdipDeletePen(GpPen *);
-extern int WINAPI GdipSetPenStartCap(GpPen *, int);
-extern int WINAPI GdipSetPenEndCap(GpPen *, int);
-extern int WINAPI GdipSetPenLineJoin(GpPen *, int);
-extern int WINAPI GdipDrawPath(GpGraphics *, GpPen *, GpPath *);
-extern int WINAPI GdipDrawLine(GpGraphics *, GpPen *, REAL, REAL, REAL, REAL);
-extern int WINAPI GdipDrawLines(GpGraphics *, GpPen *, const GpPointF *, int);
+struct BlurtD2DRTVtbl {
+  BlurtIU *pad[8];
+  HRESULT (WINAPI *CreateSolidColorBrush)(BlurtD2DRT *,
+      const D2D1_COLOR_F *, const void *, BlurtD2DBrush **);
+  BlurtIU *pad2[6];
+  void (WINAPI *DrawLine)(BlurtD2DRT *, D2D1_POINT_2F, D2D1_POINT_2F,
+      BlurtD2DBrush *, float, void *);
+  void (WINAPI *DrawRectangle)(BlurtD2DRT *, const D2D1_RECT_F *,
+      BlurtD2DBrush *, float, void *);
+  void (WINAPI *FillRectangle)(BlurtD2DRT *, const D2D1_RECT_F *, BlurtD2DBrush *);
+  void (WINAPI *DrawRoundedRectangle)(BlurtD2DRT *, const D2D1_ROUNDED_RECT *,
+      BlurtD2DBrush *, float, void *);
+  void (WINAPI *FillRoundedRectangle)(BlurtD2DRT *,
+      const D2D1_ROUNDED_RECT *, BlurtD2DBrush *);
+  void (WINAPI *DrawEllipse)(BlurtD2DRT *, const D2D1_ELLIPSE *,
+      BlurtD2DBrush *, float, void *);
+  void (WINAPI *FillEllipse)(BlurtD2DRT *, const D2D1_ELLIPSE *, BlurtD2DBrush *);
+  BlurtIU *pad3[6];
+  void (WINAPI *DrawTextLayout)(BlurtD2DRT *, D2D1_POINT_2F,
+      BlurtDWLayout *, BlurtD2DBrush *, D2D1_DRAW_TEXT_OPTIONS);
+  BlurtIU *pad4[3];
+  void (WINAPI *SetAntialiasMode)(BlurtD2DRT *, D2D1_ANTIALIAS_MODE);
+  BlurtIU *pad5[14];
+  void (WINAPI *Clear)(BlurtD2DRT *, const D2D1_COLOR_F *);
+  void (WINAPI *BeginDraw)(BlurtD2DRT *);
+  HRESULT (WINAPI *EndDraw)(BlurtD2DRT *, D2D1_TAG *, D2D1_TAG *);
+};
+struct BlurtD2DRT { const struct BlurtD2DRTVtbl *lpVtbl; };
+
+struct BlurtD2DDCRTVtbl {
+  struct BlurtD2DRTVtbl rt;
+  BlurtIU *pad[7];
+  HRESULT (WINAPI *BindDC)(BlurtD2DDCRT *, HDC, const RECT *);
+};
+struct BlurtD2DDCRT { const struct BlurtD2DDCRTVtbl *lpVtbl; };
+
+struct BlurtD2DBrushVtbl {
+  BlurtIU *pad[8];
+  void (WINAPI *SetColor)(BlurtD2DBrush *, const D2D1_COLOR_F *);
+  BlurtIU *pad2[2];
+};
+struct BlurtD2DBrush { const struct BlurtD2DBrushVtbl *lpVtbl; };
+
+typedef enum { DW_FACTORY_SHARED = 0 } DW_FACTORY_TYPE;
+typedef enum { DW_WEIGHT_REGULAR = 400 } DW_WEIGHT;
+typedef enum { DW_STYLE_NORMAL = 0 } DW_STYLE;
+typedef enum { DW_STRETCH_NORMAL = 5 } DW_STRETCH;
+typedef enum {
+  DW_ALIGN_LEADING = 0, DW_ALIGN_TRAILING = 1, DW_ALIGN_CENTER = 2
+} DW_ALIGN;
+typedef enum {
+  DW_PARA_NEAR = 0, DW_PARA_FAR = 1, DW_PARA_CENTER = 2
+} DW_PARA;
+typedef enum { DW_WRAP_NOWRAP = 2 } DW_WRAP;
+typedef enum { DW_TRIM_CHARACTER = 1 } DW_TRIM_GRANULARITY;
+typedef struct {
+  DW_TRIM_GRANULARITY granularity;
+  UINT32 delimiter;
+  UINT32 delimiterCount;
+} DW_TRIMMING;
+typedef struct {
+  float width, height, ascent, descent, lineGap;
+  UINT32 lineCount;
+} DW_TEXT_METRICS;
+
+struct BlurtDWFormatVtbl {
+  BlurtIU *pad[3];
+  HRESULT (WINAPI *SetTextAlignment)(BlurtDWFormat *, DW_ALIGN);
+  HRESULT (WINAPI *SetParagraphAlignment)(BlurtDWFormat *, DW_PARA);
+  HRESULT (WINAPI *SetWordWrapping)(BlurtDWFormat *, DW_WRAP);
+  BlurtIU *pad2[3];
+  HRESULT (WINAPI *SetTrimming)(BlurtDWFormat *, const DW_TRIMMING *, BlurtIU *);
+};
+struct BlurtDWFormat { const struct BlurtDWFormatVtbl *lpVtbl; };
+
+struct BlurtDWLayoutVtbl {
+  BlurtIU *pad[61];
+  void (WINAPI *Draw)(BlurtDWLayout *, void *, float, float, DWRITE_MEASURING_MODE);
+  BlurtIU *pad2[1];
+  HRESULT (WINAPI *GetMetrics)(BlurtDWLayout *, DW_TEXT_METRICS *);
+};
+struct BlurtDWLayout { const struct BlurtDWLayoutVtbl *lpVtbl; };
+
+struct BlurtDWFactoryVtbl {
+  BlurtIU *pad[15];
+  HRESULT (WINAPI *CreateTextFormat)(BlurtDWFactory *, const WCHAR *, void *,
+      DW_WEIGHT, DW_STYLE, DW_STRETCH, float, const WCHAR *, BlurtDWFormat **);
+  BlurtIU *pad2[2];
+  HRESULT (WINAPI *CreateTextLayout)(BlurtDWFactory *, const WCHAR *, UINT32,
+      BlurtDWFormat *, float, float, BlurtDWLayout **);
+};
+struct BlurtDWFactory { const struct BlurtDWFactoryVtbl *lpVtbl; };
+
+static const GUID BLURT_IID_DW_FACTORY = {
+  0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 }
+};
+extern HRESULT WINAPI DWriteCreateFactory(DW_FACTORY_TYPE, REFIID, BlurtIU **);
 
 #define APP_NAME       L"Blurt"
-#define APP_VERSION    L"v1.11.56"
+#define APP_VERSION    L"v1.11.57"
 #define GITHUB_URL     L"https://github.com/nawaf49/blurt"
 #define CLASS_NAME     L"BlurtWindow"
 #define CONFIRM_CLASS  L"BlurtConfirm"
@@ -166,7 +233,7 @@ typedef struct {
   HWND btn_paste, btn_copy, btn_clear, btn_export, btn_import, btn_pool;
   HWND btn_nav_left, btn_nav_up, btn_nav_down, btn_nav_right;
   HWND btn_hot_start, btn_hot_stop, btn_hot_pause, btn_hot_resume;
-  HWND btn_order, btn_typing, chk_jitter, chk_shift, chk_focus;
+  HWND btn_order, btn_typing, chk_shift, chk_focus;
   HWND btn_clicks;
   HWND chk_tray, chk_autostop, chk_startup;
   HWND edit_stop_mins, edit_stop_msgs;
@@ -178,7 +245,7 @@ typedef struct {
       b_accent_press, b_danger_bg, b_chip, b_ok_soft, b_warn_soft,
       b_busy_soft;
   RECT rc_text, rc_gutter, rc_editor, rc_toolbar, rc_pool, rc_card, rc_msg, rc_hot;
-  RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_jitter, rc_shift;
+  RECT rc_loops, rc_seconds, rc_unit, rc_inf, rc_order, rc_typing, rc_shift;
   RECT rc_focus, rc_clicks;
   RECT rc_tray, rc_autostop, rc_stop_mins, rc_stop_unit, rc_stop_msgs;
   RECT rc_hot_start, rc_hot_stop, rc_hot_pause, rc_hot_resume;
@@ -398,8 +465,7 @@ static int S(int v) { return MulDiv(v, A.dpi, 96); }
    avoids ClearType subpixel color fringing on dark surfaces and offscreen
    cached labels (Message Pool stats / lifetime telemetry). */
 #define BLURT_FONT_FACE    L"Segoe UI"
-#define BLURT_WEIGHT_REG   400
-#define BLURT_WEIGHT_MED   500
+#define BLURT_WEIGHT_REG   FW_NORMAL /* 400: every UI label, button, editor and header */
 
 static HFONT make_font(int pt, int weight) {
   return CreateFontW(-MulDiv(pt, A.dpi, 72), 0, 0, 0, weight, 0, 0, 0,
@@ -407,210 +473,329 @@ static HFONT make_font(int pt, int weight) {
       ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, BLURT_FONT_FACE);
 }
 
-static void fill_rect(HDC dc, RECT r, HBRUSH b) { FillRect(dc, &r, b); }
-
-/* ---------- shared GDI+ antialiased surface / border rendering ----------
-   One helper paints every rounded surface and 1px inset border in the app.
-   GDI+ uses SmoothingModeAntiAlias + PixelOffsetModeHalf and a 0.5f inset on
-   the stroke path, so corners never clip, stair-step, or double-stroke. */
+/* ---------- Direct2D + DirectWrite renderer ----------
+   One D2D DC render target draws every card, button, dropdown, checkbox,
+   Click steps row and status pill with per-primitive grayscale AA geometry.
+   A single 0.5f-inset stroke and unified corner radii (10px cards, 6px
+   controls, 4px checkboxes, capsule pill) avoid corner clipping/double lines.
+   DirectWrite renders every label and editor/gutter glyph once at explicit
+   regular weight 400 (no ClearType fringing, no duplicate draw pass). */
 
 #define BLURT_CLR_NONE 0xFFFFFFFFu
 
-static ULONG_PTR g_gp_token = 0;
-static BOOL g_gp_ready = FALSE;
+static BlurtD2DFactory *g_d2d_factory = NULL;
+static BlurtDWFactory *g_dw_factory = NULL;
+static BlurtD2DDCRT *g_d2d_rt = NULL;
+static BlurtD2DBrush *g_d2d_brush = NULL;
+static BlurtDWFormat *g_dw_fmt[3] = { NULL, NULL, NULL }; /* 9, 10, 12 pt */
+static HDC g_d2d_dc = NULL;
+static BOOL g_d2d_drawing = FALSE;
 
-static void gp_shutdown(void) {
-  if (g_gp_ready) {
-    GdiplusShutdown(g_gp_token);
-    g_gp_ready = FALSE;
+static void d2_shutdown(void) {
+  if (g_d2d_drawing) {
+    g_d2d_rt->lpVtbl->rt.EndDraw((BlurtD2DRT *)g_d2d_rt, NULL, NULL);
+    g_d2d_drawing = FALSE;
   }
+  for (int i = 0; i < 3; i++) {
+    if (g_dw_fmt[i]) {
+      ((BlurtIU *)g_dw_fmt[i])->lpVtbl->Release((BlurtIU *)g_dw_fmt[i]);
+      g_dw_fmt[i] = NULL;
+    }
+  }
+  if (g_d2d_brush) {
+    ((BlurtIU *)g_d2d_brush)->lpVtbl->Release((BlurtIU *)g_d2d_brush);
+    g_d2d_brush = NULL;
+  }
+  if (g_d2d_rt) {
+    ((BlurtIU *)g_d2d_rt)->lpVtbl->Release((BlurtIU *)g_d2d_rt);
+    g_d2d_rt = NULL;
+  }
+  if (g_dw_factory) {
+    ((BlurtIU *)g_dw_factory)->lpVtbl->Release((BlurtIU *)g_dw_factory);
+    g_dw_factory = NULL;
+  }
+  if (g_d2d_factory) {
+    ((BlurtIU *)g_d2d_factory)->lpVtbl->Release((BlurtIU *)g_d2d_factory);
+    g_d2d_factory = NULL;
+  }
+  g_d2d_dc = NULL;
 }
 
-static BOOL gp_startup(void) {
-  if (g_gp_ready) return TRUE;
-  BlurtGdiplusInput in;
-  ZeroMemory(&in, sizeof(in));
-  in.GdiplusVersion = 1;
-  in.SuppressBackgroundThread = FALSE; /* TRUE requires notification hooks */
-  in.SuppressExternalCodecs = TRUE;
-  if (GdiplusStartup(&g_gp_token, &in, NULL) != GP_OK) return FALSE;
-  g_gp_ready = TRUE;
+static BOOL d2_startup(void) {
+  if (g_d2d_rt) return TRUE;
+  if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+      &IID_ID2D1Factory, NULL, (void **)&g_d2d_factory))) return FALSE;
+  if (FAILED(DWriteCreateFactory(DW_FACTORY_SHARED, &BLURT_IID_DW_FACTORY,
+      (BlurtIU **)&g_dw_factory))) { d2_shutdown(); return FALSE; }
+  /* 96 DIP/inch maps our already DPI-scaled pixel layout 1:1 to device pixels. */
+  D2D1_RENDER_TARGET_PROPERTIES props;
+  ZeroMemory(&props, sizeof(props));
+  props.dpiX = 96.0f;
+  props.dpiY = 96.0f;
+  props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+  if (FAILED(g_d2d_factory->lpVtbl->CreateDCRenderTarget(
+      g_d2d_factory, &props, &g_d2d_rt))) { d2_shutdown(); return FALSE; }
+  D2D1_COLOR_F black = { 0, 0, 0, 1 };
+  if (FAILED(g_d2d_rt->lpVtbl->rt.CreateSolidColorBrush(
+      (BlurtD2DRT *)g_d2d_rt, &black, NULL, &g_d2d_brush))) {
+    d2_shutdown(); return FALSE;
+  }
+  int pts[3] = { 9, 10, 12 };
+  for (int i = 0; i < 3; i++) {
+    float px = (float)MulDiv(pts[i], A.dpi, 72);
+    if (FAILED(g_dw_factory->lpVtbl->CreateTextFormat(g_dw_factory,
+        L"Segoe UI", NULL, DW_WEIGHT_REGULAR, DW_STYLE_NORMAL,
+        DW_STRETCH_NORMAL, px, L"en-US", &g_dw_fmt[i]))) {
+      d2_shutdown(); return FALSE;
+    }
+    g_dw_fmt[i]->lpVtbl->SetWordWrapping(g_dw_fmt[i], DW_WRAP_NOWRAP);
+  }
   return TRUE;
 }
 
-static ARGB gp_argb(COLORREF c) {
-  return (ARGB)0xFF000000u |
-      (ARGB)((c & 0x000000FFu) << 16) |
-      (ARGB)(c & 0x0000FF00u) |
-      (ARGB)((c >> 16) & 0x000000FFu);
+static void d2_rebuild_fonts(void) {
+  for (int i = 0; i < 3; i++) {
+    if (g_dw_fmt[i]) {
+      ((BlurtIU *)g_dw_fmt[i])->lpVtbl->Release((BlurtIU *)g_dw_fmt[i]);
+      g_dw_fmt[i] = NULL;
+    }
+  }
+  int pts[3] = { 9, 10, 12 };
+  for (int i = 0; i < 3; i++) {
+    float px = (float)MulDiv(pts[i], A.dpi, 72);
+    if (SUCCEEDED(g_dw_factory->lpVtbl->CreateTextFormat(g_dw_factory,
+        L"Segoe UI", NULL, DW_WEIGHT_REGULAR, DW_STYLE_NORMAL,
+        DW_STRETCH_NORMAL, px, L"en-US", &g_dw_fmt[i])))
+      g_dw_fmt[i]->lpVtbl->SetWordWrapping(g_dw_fmt[i], DW_WRAP_NOWRAP);
+  }
+}
+
+static D2D1_COLOR_F d2_color(COLORREF c) {
+  D2D1_COLOR_F col;
+  col.r = (float)GetRValue(c) / 255.0f;
+  col.g = (float)GetGValue(c) / 255.0f;
+  col.b = (float)GetBValue(c) / 255.0f;
+  col.a = 1.0f;
+  return col;
+}
+
+static BlurtD2DBrush *d2_brush(COLORREF c) {
+  D2D1_COLOR_F col = d2_color(c);
+  g_d2d_brush->lpVtbl->SetColor(g_d2d_brush, &col);
+  return g_d2d_brush;
+}
+
+static void d2_end(void) {
+  if (!g_d2d_drawing || !g_d2d_rt) return;
+  g_d2d_rt->lpVtbl->rt.EndDraw((BlurtD2DRT *)g_d2d_rt, NULL, NULL);
+  g_d2d_drawing = FALSE;
+  g_d2d_dc = NULL;
+}
+
+/* Begin one D2D pass bound to dc. Every paint entry point calls d2_begin()
+   up front and d2_end() on exit so recycled HDC values never alias a stale
+   render-target binding (including offscreen cached-bitmap memory DCs). */
+static void d2_begin(HDC dc) {
+  if (!g_d2d_rt || !dc) return;
+  if (g_d2d_drawing) d2_end();
+  RECT rc;
+  HWND w = WindowFromDC(dc);
+  if (w && GetClientRect(w, &rc) && rc.right > 0 && rc.bottom > 0) {
+    /* Window DC: client pixel coordinates; BeginPaint's clip region applies. */
+  } else {
+    BITMAP bm;
+    HGDIOBJ obj = GetCurrentObject(dc, OBJ_BITMAP);
+    if (obj && GetObjectW(obj, sizeof(bm), &bm) == sizeof(bm) &&
+        bm.bmWidth > 0 && bm.bmHeight > 0) {
+      SetRect(&rc, 0, 0, bm.bmWidth, bm.bmHeight > 0 ? bm.bmHeight : -bm.bmHeight);
+    } else {
+      GetClipBox(dc, &rc);
+    }
+  }
+  if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+  if (FAILED(g_d2d_rt->lpVtbl->BindDC(g_d2d_rt, dc, &rc))) return;
+  g_d2d_rt->lpVtbl->rt.SetAntialiasMode((BlurtD2DRT *)g_d2d_rt,
+      D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  g_d2d_rt->lpVtbl->rt.BeginDraw((BlurtD2DRT *)g_d2d_rt);
+  g_d2d_drawing = TRUE;
+  g_d2d_dc = dc;
+}
+
+static BOOL d2_start(HDC dc) {
+  if (!g_d2d_drawing || g_d2d_dc != dc) d2_begin(dc);
+  return g_d2d_drawing && g_d2d_dc == dc;
 }
 
 static int radius_card(void) { return S(10); }
 static int radius_ctrl(void) { return S(6); }
 
-static GpGraphics *gp_begin(HDC dc) {
-  GpGraphics *g = NULL;
-  if (!g_gp_ready || !dc) return NULL;
-  if (GdipCreateFromHDC(dc, &g) != GP_OK || !g) return NULL;
-  GdipSetSmoothingMode(g, GP_SMOOTH_AA);
-  GdipSetPixelOffsetMode(g, GP_PIXEL_HALF);
-  GdipSetCompositingQuality(g, GP_COMPOSITE_HQ);
-  GdipSetInterpolationMode(g, GP_INTERP_HQ_BICUBIC);
-  GdipSetTextRenderingHint(g, GP_TEXT_AA_GRIDFIT);
-  return g;
+static void d2_fill_rect(HDC dc, const D2D1_RECT_F *r, COLORREF c) {
+  if (!d2_start(dc)) return;
+  g_d2d_rt->lpVtbl->rt.FillRectangle((BlurtD2DRT *)g_d2d_rt, r, d2_brush(c));
 }
 
-/* radius < 0 means full capsule; radius 0 means square corners. */
-static GpPath *gp_round_path(REAL x, REAL y, REAL w, REAL h, REAL radius) {
-  GpPath *p = NULL;
-  if (w <= 0 || h <= 0) return NULL;
-  REAL r = radius;
-  if (r < 0) r = (w < h ? w : h) / 2;
-  if (r > w / 2) r = w / 2;
-  if (r > h / 2) r = h / 2;
-  if (GdipCreatePath(GP_FILL_ALTERNATE, &p) != GP_OK || !p) return NULL;
-  if (r <= 0) {
-    GdipAddPathRectangle(p, x, y, w, h);
-  } else {
-    REAL d = r * 2;
-    GdipAddPathArc(p, x, y, d, d, 180.0f, 90.0f);
-    GdipAddPathArc(p, x + w - d, y, d, d, 270.0f, 90.0f);
-    GdipAddPathArc(p, x + w - d, y + h - d, d, d, 0.0f, 90.0f);
-    GdipAddPathArc(p, x, y + h - d, d, d, 90.0f, 90.0f);
-    GdipClosePathFigure(p);
-  }
-  return p;
+static void fill_rect(HDC dc, RECT r, HBRUSH b) {
+  LOGBRUSH lb;
+  if (r.right <= r.left || r.bottom <= r.top) return;
+  COLORREF c = (b && GetObjectW(b, sizeof(lb), &lb) == sizeof(lb))
+      ? lb.lbColor : CLR_PANEL;
+  D2D1_RECT_F dr = { (float)r.left, (float)r.top,
+                     (float)r.right, (float)r.bottom };
+  d2_fill_rect(dc, &dr, c);
 }
 
-/* Single-pass AA rounded surface with an inset 1px stroke. backdrop is kept
-   for call-site compatibility; GDI+ composites AA edges directly onto dc. */
+static void hline(HDC dc, int x, int y, int width, COLORREF color) {
+  if (width <= 0) return;
+  D2D1_RECT_F r = { (float)x, (float)y, (float)(x + width), (float)(y + 1) };
+  d2_fill_rect(dc, &r, color);
+}
+
+static void vline(HDC dc, int x, int y, int height, COLORREF color) {
+  if (height <= 0) return;
+  D2D1_RECT_F r = { (float)x, (float)y, (float)(x + 1), (float)(y + height) };
+  d2_fill_rect(dc, &r, color);
+}
+
+/* Rounded geometry with a 0.5f-inset 1px stroke. radius < 0 = full capsule. */
 static void aa_widget(HDC dc, RECT r, int radius, COLORREF backdrop,
     COLORREF fill, COLORREF edge) {
   (void)backdrop;
   int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  GpGraphics *g = gp_begin(dc);
-  if (!g) return;
-  REAL x = (REAL)r.left, y = (REAL)r.top;
-  REAL fw = (REAL)w, fh = (REAL)h, rad = (REAL)radius;
-  GpPath *fp = gp_round_path(x, y, fw, fh, rad);
-  if (fp) {
-    if (fill != BLURT_CLR_NONE) {
-      GpSolidFill *b = NULL;
-      if (GdipCreateSolidFill(gp_argb(fill), &b) == GP_OK && b) {
-        GdipFillPath(g, b, fp);
-        GdipDeleteBrush((GpBrush *)b);
-      }
-    }
-    if (edge != BLURT_CLR_NONE && edge != fill) {
-      REAL sr = rad < 0 ? rad : (rad > 0.5f ? rad - 0.5f : 0.0f);
-      GpPath *sp = gp_round_path(x + 0.5f, y + 0.5f,
-          fw - 1.0f, fh - 1.0f, sr);
-      GpPen *pen = NULL;
-      if (sp && GdipCreatePen1(gp_argb(edge), 1.0f, GP_UNIT_PIXEL, &pen) == GP_OK && pen) {
-        GdipDrawPath(g, pen, sp);
-        GdipDeletePen(pen);
-      }
-      if (sp) GdipDeletePath(sp);
-    }
-    GdipDeletePath(fp);
+  if (w <= 0 || h <= 0 || !d2_start(dc)) return;
+  float x = (float)r.left, y = (float)r.top;
+  float fw = (float)w, fh = (float)h;
+  float rad = radius < 0 ? (fw < fh ? fw : fh) / 2.0f : (float)radius;
+  if (rad > fw / 2.0f) rad = fw / 2.0f;
+  if (rad > fh / 2.0f) rad = fh / 2.0f;
+  if (rad < 0.0f) rad = 0.0f;
+  BlurtD2DRT *rt = (BlurtD2DRT *)g_d2d_rt;
+  if (fill != BLURT_CLR_NONE) {
+    D2D1_ROUNDED_RECT rr;
+    rr.rect.left = x; rr.rect.top = y;
+    rr.rect.right = x + fw; rr.rect.bottom = y + fh;
+    rr.radiusX = rad; rr.radiusY = rad;
+    rt->lpVtbl->FillRoundedRectangle(rt, &rr, d2_brush(fill));
   }
-  GdipDeleteGraphics(g);
+  if (edge != BLURT_CLR_NONE && edge != fill) {
+    D2D1_ROUNDED_RECT sr;
+    sr.rect.left = x + 0.5f; sr.rect.top = y + 0.5f;
+    sr.rect.right = x + fw - 0.5f; sr.rect.bottom = y + fh - 0.5f;
+    float srad = rad > 0.5f ? rad - 0.5f : 0.0f;
+    sr.radiusX = srad; sr.radiusY = srad;
+    rt->lpVtbl->DrawRoundedRectangle(rt, &sr, d2_brush(edge), 1.0f, NULL);
+  }
 }
 
-/* AA 1px inset border only (no fill). Used for controls that paint/fill
-   themselves (e.g. Win32 EDIT backgrounds) but still need a crisp border. */
 static void aa_border(HDC dc, RECT r, int radius, COLORREF edge) {
   aa_widget(dc, r, radius, BLURT_CLR_NONE, BLURT_CLR_NONE, edge);
 }
 
-static GpPen *gp_make_pen(COLORREF color, REAL width) {
-  GpPen *pen = NULL;
-  if (GdipCreatePen1(gp_argb(color), width, GP_UNIT_PIXEL, &pen) == GP_OK && pen) {
-    GdipSetPenStartCap(pen, GP_CAP_ROUND);
-    GdipSetPenEndCap(pen, GP_CAP_ROUND);
-    GdipSetPenLineJoin(pen, GP_JOIN_ROUND);
-  }
-  return pen;
+static void d2_line(HDC dc, int x1, int y1, int x2, int y2,
+    COLORREF color, float width) {
+  if (!d2_start(dc)) return;
+  float off = (width <= 1.01f) ? 0.5f : 0.0f;
+  D2D1_POINT_2F a = { (float)x1 + off, (float)y1 + off };
+  D2D1_POINT_2F b = { (float)x2 + off, (float)y2 + off };
+  ((BlurtD2DRT *)g_d2d_rt)->lpVtbl->DrawLine((BlurtD2DRT *)g_d2d_rt,
+      a, b, d2_brush(color), width, NULL);
 }
 
-static void gp_line(HDC dc, int x1, int y1, int x2, int y2,
-    COLORREF color, REAL width) {
-  GpGraphics *g = gp_begin(dc);
-  if (!g) return;
-  GpPen *pen = gp_make_pen(color, width);
-  if (pen) {
-    GdipDrawLine(g, pen, (REAL)x1, (REAL)y1, (REAL)x2, (REAL)y2);
-    GdipDeletePen(pen);
+static void d2_lines(HDC dc, const POINT *pts, int count,
+    COLORREF color, float width) {
+  if (!pts || count < 2 || !d2_start(dc)) return;
+  BlurtD2DRT *rt = (BlurtD2DRT *)g_d2d_rt;
+  BlurtD2DBrush *br = d2_brush(color);
+  for (int i = 0; i + 1 < count; i++) {
+    D2D1_POINT_2F a = { (float)pts[i].x, (float)pts[i].y };
+    D2D1_POINT_2F b = { (float)pts[i + 1].x, (float)pts[i + 1].y };
+    rt->lpVtbl->DrawLine(rt, a, b, br, width, NULL);
   }
-  GdipDeleteGraphics(g);
 }
 
-static void gp_lines(HDC dc, const POINT *pts, int count,
-    COLORREF color, REAL width) {
-  GpGraphics *g = gp_begin(dc);
-  if (!g || !pts || count < 2) { if (g) GdipDeleteGraphics(g); return; }
-  GpPointF *fp = (GpPointF *)malloc((size_t)count * sizeof(GpPointF));
-  if (fp) {
-    for (int i = 0; i < count; i++) {
-      fp[i].X = (REAL)pts[i].x;
-      fp[i].Y = (REAL)pts[i].y;
-    }
-    GpPen *pen = gp_make_pen(color, width);
-    if (pen) {
-      GdipDrawLines(g, pen, fp, count);
-      GdipDeletePen(pen);
-    }
-    free(fp);
-  }
-  GdipDeleteGraphics(g);
-}
-
-static void gp_round_outline(HDC dc, RECT r, int radius,
-    COLORREF color, REAL width) {
+static void d2_round_outline(HDC dc, RECT r, int radius,
+    COLORREF color, float width) {
   int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  GpGraphics *g = gp_begin(dc);
-  if (!g) return;
-  REAL rad = radius > 0 ? (REAL)radius - 0.5f : 0.0f;
-  GpPath *p = gp_round_path((REAL)r.left + 0.5f, (REAL)r.top + 0.5f,
-      (REAL)w - 1.0f, (REAL)h - 1.0f, rad);
-  GpPen *pen = gp_make_pen(color, width);
-  if (p && pen) GdipDrawPath(g, pen, p);
-  if (pen) GdipDeletePen(pen);
-  if (p) GdipDeletePath(p);
-  GdipDeleteGraphics(g);
+  if (w <= 0 || h <= 0 || !d2_start(dc)) return;
+  float rad = radius > 0 ? (float)radius - 0.5f : 0.0f;
+  if (rad > (w - 1.0f) / 2.0f) rad = (w - 1.0f) / 2.0f;
+  if (rad > (h - 1.0f) / 2.0f) rad = (h - 1.0f) / 2.0f;
+  if (rad < 0.0f) rad = 0.0f;
+  D2D1_ROUNDED_RECT rr;
+  rr.rect.left = (float)r.left + 0.5f;
+  rr.rect.top = (float)r.top + 0.5f;
+  rr.rect.right = (float)r.right - 0.5f;
+  rr.rect.bottom = (float)r.bottom - 0.5f;
+  rr.radiusX = rad; rr.radiusY = rad;
+  ((BlurtD2DRT *)g_d2d_rt)->lpVtbl->DrawRoundedRectangle(
+      (BlurtD2DRT *)g_d2d_rt, &rr, d2_brush(color), width, NULL);
 }
 
-static void hline(HDC dc, int x, int y, int width, COLORREF color) {
-  RECT r = { x, y, x + width, y + 1 };
-  HBRUSH b = CreateSolidBrush(color);
-  FillRect(dc, &r, b);
-  DeleteObject(b);
+static BlurtDWFormat *d2_font_for(HFONT f) {
+  if (f == A.f_title) return g_dw_fmt[2];  /* 12 pt */
+  if (f == A.f_sub || f == A.f_chip) return g_dw_fmt[0]; /* 9 pt */
+  return g_dw_fmt[1];                      /* 10 pt controls/editor */
 }
 
-static void vline(HDC dc, int x, int y, int height, COLORREF color) {
-  RECT r = { x, y, x + 1, y + height };
-  HBRUSH b = CreateSolidBrush(color);
-  FillRect(dc, &r, b);
-  DeleteObject(b);
-}
-
+/* Single-pass DirectWrite text draw; no GDI DrawText fallback or double draw. */
 static void draw_str(HDC dc, const wchar_t *s, RECT r, HFONT f, COLORREF c, UINT flags) {
   if (!s || !s[0] || r.right <= r.left || r.bottom <= r.top) return;
-  HGDIOBJ of = SelectObject(dc, f);
-  SetTextColor(dc, c);
-  SetBkMode(dc, TRANSPARENT);
-  DrawTextW(dc, s, -1, &r, flags | DT_NOPREFIX);
-  SelectObject(dc, of);
+  if (!g_dw_factory || !d2_start(dc)) return;
+  BlurtDWFormat *fmt = d2_font_for(f);
+  if (!fmt) return;
+  float w = (float)(r.right - r.left), h = (float)(r.bottom - r.top);
+  BlurtDWLayout *lay = NULL;
+  if (FAILED(g_dw_factory->lpVtbl->CreateTextLayout(
+      g_dw_factory, s, (UINT32)wcslen(s), fmt, w, h, &lay)) || !lay) return;
+  BlurtDWFormat *lf = (BlurtDWFormat *)lay;
+  DW_ALIGN align = (flags & DT_CENTER) ? DW_ALIGN_CENTER
+      : ((flags & DT_RIGHT) ? DW_ALIGN_TRAILING : DW_ALIGN_LEADING);
+  DW_PARA para = (flags & DT_VCENTER) ? DW_PARA_CENTER : DW_PARA_NEAR;
+  lf->lpVtbl->SetTextAlignment(lf, align);
+  lf->lpVtbl->SetParagraphAlignment(lf, para);
+  if (flags & DT_END_ELLIPSIS) {
+    DW_TRIMMING trim = { DW_TRIM_CHARACTER, 0, 0 };
+    lf->lpVtbl->SetTrimming(lf, &trim, NULL);
+  }
+  D2D1_POINT_2F origin = { (float)r.left, (float)r.top };
+  ((BlurtD2DRT *)g_d2d_rt)->lpVtbl->DrawTextLayout(
+      (BlurtD2DRT *)g_d2d_rt, origin, lay, d2_brush(c),
+      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  ((BlurtIU *)lay)->lpVtbl->Release((BlurtIU *)lay);
+}
+
+/* Draw an arbitrary substring at an exact pixel origin (editor rows, etc.). */
+static void d2_draw_span(HDC dc, const wchar_t *s, int len,
+    int x, int y, int w, int h, COLORREF c) {
+  if (!s || len <= 0 || w <= 0 || h <= 0 || !g_dw_factory || !d2_start(dc)) return;
+  BlurtDWLayout *lay = NULL;
+  if (FAILED(g_dw_factory->lpVtbl->CreateTextLayout(g_dw_factory, s,
+      (UINT32)len, g_dw_fmt[1], (float)w, (float)h, &lay)) || !lay) return;
+  BlurtDWFormat *lf = (BlurtDWFormat *)lay;
+  DW_TRIMMING trim = { DW_TRIM_CHARACTER, 0, 0 };
+  lf->lpVtbl->SetTrimming(lf, &trim, NULL);
+  D2D1_POINT_2F origin = { (float)x, (float)y };
+  ((BlurtD2DRT *)g_d2d_rt)->lpVtbl->DrawTextLayout(
+      (BlurtD2DRT *)g_d2d_rt, origin, lay, d2_brush(c),
+      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  ((BlurtIU *)lay)->lpVtbl->Release((BlurtIU *)lay);
 }
 
 static int text_w(HDC dc, HFONT f, const wchar_t *s) {
-  HGDIOBJ of = SelectObject(dc, f);
-  SIZE sz = {0, 0};
-  GetTextExtentPoint32W(dc, s, (int)wcslen(s), &sz);
-  SelectObject(dc, of);
-  return sz.cx;
+  (void)dc;
+  if (!g_dw_factory || !s || !s[0]) return 0;
+  BlurtDWFormat *fmt = d2_font_for(f);
+  if (!fmt) return 0;
+  BlurtDWLayout *lay = NULL;
+  if (FAILED(g_dw_factory->lpVtbl->CreateTextLayout(
+      g_dw_factory, s, (UINT32)wcslen(s), fmt, 100000.0f, 1000.0f, &lay)) || !lay)
+    return 0;
+  DW_TEXT_METRICS m;
+  int w = 0;
+  if (SUCCEEDED(lay->lpVtbl->GetMetrics(lay, &m)))
+    w = (int)(m.width + 0.5f);
+  ((BlurtIU *)lay)->lpVtbl->Release((BlurtIU *)lay);
+  return w;
 }
 
 static COLORREF tone_color(int tone) {
@@ -642,15 +827,14 @@ static void pill_capsule(HDC dc, RECT r, COLORREF fill, COLORREF edge) {
 
 static void fill_circle(HDC dc, RECT r, COLORREF color) {
   int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) return;
-  GpGraphics *g = gp_begin(dc);
-  if (!g) return;
-  GpSolidFill *b = NULL;
-  if (GdipCreateSolidFill(gp_argb(color), &b) == GP_OK && b) {
-    GdipFillEllipse(g, b, (REAL)r.left, (REAL)r.top, (REAL)w, (REAL)h);
-    GdipDeleteBrush((GpBrush *)b);
-  }
-  GdipDeleteGraphics(g);
+  if (w <= 0 || h <= 0 || !d2_start(dc)) return;
+  D2D1_ELLIPSE e;
+  e.point.x = (float)r.left + w / 2.0f;
+  e.point.y = (float)r.top + h / 2.0f;
+  e.radiusX = w / 2.0f;
+  e.radiusY = h / 2.0f;
+  ((BlurtD2DRT *)g_d2d_rt)->lpVtbl->FillEllipse(
+      (BlurtD2DRT *)g_d2d_rt, &e, d2_brush(color));
 }
 
 static COLORREF status_color(int tone) {
@@ -1498,7 +1682,8 @@ static void refresh_click_label(void) {
     if (g_clicks[i].enabled) active++;
   StringCchPrintfW(label, 32, L"Click steps (%d)", active);
   SetWindowTextW(A.btn_clicks, label);
-  InvalidateRect(A.btn_clicks, NULL, TRUE);
+  /* Owner-draw repaint is a single pass: no erase/background double draw. */
+  InvalidateRect(A.btn_clicks, NULL, FALSE);
 }
 
 static void refresh_run_options(void) {
@@ -1509,24 +1694,23 @@ static void refresh_run_options(void) {
     if (i < 0) i = 0;
     if (i > 2) i = 2;
     SetWindowTextW(A.btn_order, A.compact ? order_short[i] : order_long[i]);
-    InvalidateRect(A.btn_order, NULL, TRUE);
+    InvalidateRect(A.btn_order, NULL, FALSE);
   }
   if (A.btn_typing) {
     SetWindowTextW(A.btn_typing, A.paste_mode ? L"Clipboard" : L"Keystrokes");
-    InvalidateRect(A.btn_typing, NULL, TRUE);
+    InvalidateRect(A.btn_typing, NULL, FALSE);
   }
-  if (A.chk_jitter) InvalidateRect(A.chk_jitter, NULL, TRUE);
-  if (A.chk_shift) InvalidateRect(A.chk_shift, NULL, TRUE);
-  if (A.chk_focus) InvalidateRect(A.chk_focus, NULL, TRUE);
-  if (A.chk_tray) InvalidateRect(A.chk_tray, NULL, TRUE);
-  if (A.chk_autostop) InvalidateRect(A.chk_autostop, NULL, TRUE);
+  if (A.chk_shift) InvalidateRect(A.chk_shift, NULL, FALSE);
+  if (A.chk_focus) InvalidateRect(A.chk_focus, NULL, FALSE);
+  if (A.chk_tray) InvalidateRect(A.chk_tray, NULL, FALSE);
+  if (A.chk_autostop) InvalidateRect(A.chk_autostop, NULL, FALSE);
   /* Keep numeric edits enabled so all 4 inputs look/feel identical.
      Auto-stop logic only applies values when A.autostop_on is true. */
   if (A.edit_stop_mins) EnableWindow(A.edit_stop_mins, TRUE);
   if (A.edit_stop_msgs) EnableWindow(A.edit_stop_msgs, TRUE);
   if (A.stop_unit) {
     EnableWindow(A.stop_unit, A.autostop_on);
-    InvalidateRect(A.stop_unit, NULL, TRUE);
+    InvalidateRect(A.stop_unit, NULL, FALSE);
   }
   refresh_click_label();
 }
@@ -1549,7 +1733,7 @@ static void set_run_progress_status(const wchar_t *prefix, int tone) {
 static void set_infinite(BOOL on, BOOL update_text) {
   if (A.inf_opt != on) {
     A.inf_opt = on;
-    InvalidateRect(A.chk_inf, NULL, TRUE);
+    InvalidateRect(A.chk_inf, NULL, FALSE);
   }
   if (update_text) {
     wchar_t cur[16], buf[16];
@@ -1856,8 +2040,8 @@ static void init_brushes(void) {
 }
 
 static void init_fonts(void) {
-  A.f_title = make_font(12, BLURT_WEIGHT_MED); /* headers */
-  A.f_chip = make_font(9, BLURT_WEIGHT_MED);   /* primary status pill */
+  A.f_title = make_font(12, BLURT_WEIGHT_REG); /* headers */
+  A.f_chip = make_font(9, BLURT_WEIGHT_REG);   /* primary status pill */
   A.f_body = make_font(10, BLURT_WEIGHT_REG);  /* controls & editor */
   A.f_sub = make_font(9, BLURT_WEIGHT_REG);    /* secondary labels */
   /* Aliases: one face/weight on every control, numeric input, and editor. */
@@ -1877,7 +2061,6 @@ static void apply_fonts(void) {
   SendMessageW(A.chk_inf, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_order, WM_SETFONT, (WPARAM)A.f_body, TRUE);
   SendMessageW(A.btn_typing, WM_SETFONT, (WPARAM)A.f_body, TRUE);
-  SendMessageW(A.chk_jitter, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_shift, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.chk_focus, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
   SendMessageW(A.btn_clicks, WM_SETFONT, (WPARAM)A.f_sub, TRUE);
@@ -1914,6 +2097,7 @@ static void apply_fonts(void) {
 static void rebuild_fonts(void) {
   HFONT t = A.f_title, s = A.f_sub, b = A.f_body, c = A.f_chip;
   init_fonts();
+  if (g_d2d_rt) d2_rebuild_fonts();
   apply_fonts();
   DeleteObject(t); DeleteObject(s); DeleteObject(b); DeleteObject(c);
 }
@@ -2011,8 +2195,6 @@ static void create_controls(HWND hwnd) {
       0, 0, 10, 10, hwnd, (HMENU)ID_ORDER, inst, NULL);
   A.btn_typing = CreateWindowExW(0, L"BUTTON", L"Keystrokes", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_TYPING, inst, NULL);
-  A.chk_jitter = CreateWindowExW(0, L"BUTTON", L"Random", style,
-      0, 0, 10, 10, hwnd, (HMENU)ID_JITTER, inst, NULL);
   A.chk_shift = CreateWindowExW(0, L"BUTTON", L"Shift+Enter", style,
       0, 0, 10, 10, hwnd, (HMENU)ID_SHIFT_ENTER, inst, NULL);
   A.chk_focus = CreateWindowExW(0, L"BUTTON", L"Focus Lock", style,
@@ -2256,7 +2438,6 @@ static void layout(void) {
   int type_w2 = text_w(mdc, A.f_body, L"Clipboard");
   if (type_w2 > type_w) type_w = type_w2;
   type_w += S(40);
-  int jit_w = text_w(mdc, A.f_body, L"Random") + S(28);
   int shift_w = text_w(mdc, A.f_body, L"Shift+Enter") + S(28);
   int focus_w = text_w(mdc, A.f_body, L"Focus Lock") + S(28);
   int startup_w = text_w(mdc, A.f_body, L"Start with Windows") + S(28);
@@ -2273,8 +2454,8 @@ static void layout(void) {
   int row4_gap = A.compact ? S(4) : S(6);
   /* Row 2 now carries order, typing mode and Click steps together. */
   int row2_w = order_w + type_w + click_w + 2 * gap2;
-  /* Five toggles share one row; size the panel so none of them can collide. */
-  int toggle_row_w = jit_w + shift_w + focus_w + startup_w + tray_w + gap2 * 4;
+  /* Four toggles share one row; size the panel so none of them can collide. */
+  int toggle_row_w = shift_w + focus_w + startup_w + tray_w + gap2 * 3;
   int autostop_w = auto_w + S(8) + after_w + row4_gap + stop_val_w +
       row4_gap + unit_w + S(8) + stop_val_w + S(8) + msgs_w;
   /* Row 4 is Auto-stop only now that Click steps moved up to row 2. */
@@ -2431,19 +2612,15 @@ static void layout(void) {
   /* Row 3: on/off toggles grouped together. Spread the slack evenly so the
      row adapts to the panel width without ever colliding. */
   int toggle_gap = gap2;
-  if (panel_w > toggle_row_w) toggle_gap = gap2 + (panel_w - toggle_row_w) / 8;
-  if (toggle_gap > S(18)) toggle_gap = S(18);
-  set_rect(&A.rc_jitter, A.rc_msg.left, ry2, A.rc_msg.left + jit_w, ry2 + field_h);
-  set_rect(&A.rc_shift, A.rc_jitter.right + toggle_gap, ry2,
-      A.rc_jitter.right + toggle_gap + shift_w, ry2 + field_h);
+  if (panel_w > toggle_row_w) toggle_gap = gap2 + (panel_w - toggle_row_w) / 3;
+  if (toggle_gap > S(22)) toggle_gap = S(22);
+  set_rect(&A.rc_shift, A.rc_msg.left, ry2, A.rc_msg.left + shift_w, ry2 + field_h);
   set_rect(&A.rc_focus, A.rc_shift.right + toggle_gap, ry2,
       A.rc_shift.right + toggle_gap + focus_w, ry2 + field_h);
   set_rect(&A.rc_boot, A.rc_focus.right + toggle_gap, ry2,
       A.rc_focus.right + toggle_gap + startup_w, ry2 + field_h);
   set_rect(&A.rc_tray, A.rc_boot.right + toggle_gap, ry2,
       A.rc_boot.right + toggle_gap + tray_w2, ry2 + field_h);
-  MoveWindow(A.chk_jitter, A.rc_jitter.left, A.rc_jitter.top,
-      A.rc_jitter.right - A.rc_jitter.left, A.rc_jitter.bottom - A.rc_jitter.top, TRUE);
   MoveWindow(A.chk_shift, A.rc_shift.left, A.rc_shift.top,
       A.rc_shift.right - A.rc_shift.left, A.rc_shift.bottom - A.rc_shift.top, TRUE);
   MoveWindow(A.chk_focus, A.rc_focus.left, A.rc_focus.top,
@@ -2718,9 +2895,127 @@ static LRESULT CALLBACK find_edit_proc(HWND hwnd, UINT msg, WPARAM wp,
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+static int gutter_glyph_height(void);
+
+/* Custom DirectWrite EDIT paint: single-pass background, selection, wrapped
+   visual rows and caret. EDIT still owns all text state, scrolling, IME and
+   EM_POSFROMCHAR layout queries; this pass only renders its exact glyph rows. */
+#define EDITOR_CARET_TIMER 0x4544
+static BOOL g_editor_caret_hidden = FALSE;
+static BOOL g_editor_caret_on = TRUE;
+static RECT g_editor_caret_rc = { 0, 0, 0, 0 };
+
+static void editor_caret_invalidate(HWND hwnd) {
+  POINT cp;
+  if (!GetCaretPos(&cp)) return;
+  int lh = gutter_glyph_height();
+  RECT cur = { cp.x - S(1), cp.y - S(2), cp.x + S(2), cp.y + lh + S(2) };
+  RECT rc = g_editor_caret_rc;
+  g_editor_caret_rc = cur;
+  if (rc.left < rc.right && rc.top < rc.bottom) UnionRect(&rc, &rc, &cur);
+  else rc = cur;
+  InvalidateRect(hwnd, &rc, FALSE);
+}
+
+static void editor_paint(HWND hwnd, HDC dc) {
+  RECT cr;
+  GetClientRect(hwnd, &cr);
+  if (cr.right <= cr.left || cr.bottom <= cr.top) return;
+  d2_begin(dc);
+  BlurtD2DRT *rt = (BlurtD2DRT *)g_d2d_rt;
+  D2D1_RECT_F bg = { 0.0f, 0.0f, (float)cr.right, (float)cr.bottom };
+  rt->lpVtbl->FillRectangle(rt, &bg, d2_brush(CLR_PANEL));
+
+  int len = GetWindowTextLengthW(hwnd);
+  int first = (int)SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+  int count = (int)SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0);
+  DWORD sel_a = 0, sel_b = 0;
+  SendMessageW(hwnd, EM_GETSEL, (WPARAM)&sel_a, (LPARAM)&sel_b);
+  int line_h = gutter_glyph_height() + S(4);
+  POINT cp = { 0, 0 };
+  BOOL has_cp = GetCaretPos(&cp);
+  wchar_t *buf = NULL;
+  if (len > 0 && len <= 512000) {
+    buf = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
+    if (buf) {
+      int n = GetWindowTextW(hwnd, buf, len + 1);
+      if (n > 0) len = n;
+      else { free(buf); buf = NULL; len = 0; }
+    }
+  }
+  if (first < 0) first = 0;
+  for (int vis = first; vis < count; vis++) {
+    int idx = (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)vis, 0);
+    if (idx < 0) continue;
+    LRESULT pos = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)idx, 0);
+    if (pos == -1) continue;
+    int x = (short)LOWORD(pos), y = (short)HIWORD(pos);
+    if (y >= cr.bottom) break;
+    if (y + line_h <= 0) continue;
+    int next = (vis + 1 < count)
+        ? (int)SendMessageW(hwnd, EM_LINEINDEX, (WPARAM)(vis + 1), 0) : -1;
+    int end = (next > idx && next <= len) ? next : len;
+    if (end < idx) end = idx;
+    if (end > idx && buf) {
+      int slo = ((int)sel_a > idx) ? (int)sel_a : idx;
+      int shi = ((int)sel_b < end) ? (int)sel_b : end;
+      if (slo < shi) {
+        LRESULT pl = SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)slo, 0);
+        LRESULT pr = (shi < end)
+            ? SendMessageW(hwnd, EM_POSFROMCHAR, (WPARAM)shi, 0) : -1;
+        int xl = (pl != -1) ? (short)LOWORD(pl) : x;
+        int xr = (pr != -1) ? (short)LOWORD(pr)
+            : (x + text_w(dc, A.f_mono, buf + idx));
+        if (xr < xl) xr = xl;
+        if (xr > cr.right - S(2)) xr = cr.right - S(2);
+        D2D1_RECT_F sr = { (float)xl, (float)y, (float)xr,
+                           (float)(y + line_h) };
+        rt->lpVtbl->FillRectangle(rt, &sr,
+            d2_brush(mix_color(CLR_ACCENT, CLR_PANEL, 68)));
+      }
+      d2_draw_span(dc, buf + idx, end - idx, x, y,
+          cr.right - x, line_h, CLR_TEXT);
+    }
+  }
+  free(buf);
+  if (has_cp && g_editor_caret_on && GetFocus() == hwnd) {
+    int caret_h = gutter_glyph_height();
+    D2D1_RECT_F car = { (float)cp.x, (float)cp.y,
+                        (float)cp.x + 1.0f, (float)(cp.y + caret_h) };
+    rt->lpVtbl->FillRectangle(rt, &car, d2_brush(CLR_ACCENT));
+  }
+  d2_end();
+}
+
 static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     UINT_PTR id, DWORD_PTR ref) {
   (void)ref;
+  if (msg == WM_SETFOCUS) {
+    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    if (!g_editor_caret_hidden) { HideCaret(hwnd); g_editor_caret_hidden = TRUE; }
+    g_editor_caret_on = TRUE;
+    SetTimer(hwnd, EDITOR_CARET_TIMER, 500, NULL);
+    editor_caret_invalidate(hwnd);
+    return r;
+  }
+  if (msg == WM_KILLFOCUS) {
+    if (g_editor_caret_hidden) { ShowCaret(hwnd); g_editor_caret_hidden = FALSE; }
+    KillTimer(hwnd, EDITOR_CARET_TIMER);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+  }
+  if (msg == WM_TIMER && wp == EDITOR_CARET_TIMER) {
+    g_editor_caret_on = !g_editor_caret_on;
+    editor_caret_invalidate(hwnd);
+    return 0;
+  }
+  if (msg == WM_PAINT) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    editor_paint(hwnd, dc);
+    EndPaint(hwnd, &ps);
+    return 0;
+  }
   if (msg == WM_KEYDOWN) {
     BOOL ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (ctrl && (wp == L'F' || wp == L'f')) {
@@ -2740,16 +3035,24 @@ static LRESULT CALLBACK editor_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
   /* WM_CHAR, WM_KEYDOWN and WM_VSCROLL belong to the EDIT control: pass them
      through with no extra InvalidateRect/RedrawWindow after default rendering.
      Only caret-settled notifications refresh the gutter, never the EDIT body. */
-  if (msg == WM_KEYUP || msg == WM_LBUTTONUP) {
+  if (msg == WM_KEYUP || msg == WM_LBUTTONUP || msg == WM_LBUTTONDOWN) {
     LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    editor_caret_invalidate(hwnd);
     if (A.gutter) InvalidateRect(A.gutter, NULL, FALSE);
     return r;
   }
-  if (msg == WM_ERASEBKGND) {
-    /* Erase only; no active-line text-row tint (keeps the card fill clean). */
-    return DefSubclassProc(hwnd, msg, wp, lp);
+  if (msg == WM_VSCROLL || msg == WM_MOUSEWHEEL || msg == WM_HSCROLL) {
+    LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+    editor_caret_invalidate(hwnd);
+    if (A.gutter) InvalidateRect(A.gutter, NULL, FALSE);
+    return r;
   }
-  if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, editor_proc, id);
+  if (msg == WM_ERASEBKGND) return 1; /* editor_paint fills its own surface */
+  if (msg == WM_NCDESTROY) {
+    if (g_editor_caret_hidden) { ShowCaret(hwnd); g_editor_caret_hidden = FALSE; }
+    KillTimer(hwnd, EDITOR_CARET_TIMER);
+    RemoveWindowSubclass(hwnd, editor_proc, id);
+  }
   return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
@@ -2979,26 +3282,38 @@ static int active_logical_entry(void) {
   return entry;
 }
 
+/* Glyph height measured off-screen so paint DCs never carry GDI font state. */
+static int gutter_glyph_height(void) {
+  static int cached = 0, cached_dpi = 0;
+  if (cached > 0 && cached_dpi == A.dpi) return cached;
+  cached_dpi = A.dpi;
+  HDC dc = GetDC(NULL);
+  if (dc) {
+    HGDIOBJ of = A.f_mono ? SelectObject(dc, A.f_mono) : NULL;
+    TEXTMETRICW tm;
+    if (GetTextMetricsW(dc, &tm) && tm.tmHeight > 0) cached = tm.tmHeight;
+    if (of) SelectObject(dc, of);
+    ReleaseDC(NULL, dc);
+  }
+  return cached > 0 ? cached : S(14);
+}
+
 /* Draw the 2px active-entry bar centered on the glyph box of any visible row
    of that entry, including wrapped continuation rows. */
 static void draw_gutter_active_bar(HDC dc, RECT item, int y,
     const wchar_t *glyph, COLORREF bar) {
-  HGDIOBJ ofm = SelectObject(dc, A.f_mono);
-  SIZE sz = {0, 0};
-  GetTextExtentPoint32W(dc, glyph, lstrlenW(glyph), &sz);
-  int gh = sz.cy > 0 ? sz.cy : S(14);
+  (void)glyph;
+  int gh = gutter_glyph_height();
   int gy = y + ((S(18) - gh) / 2);
   RECT br = { item.left + S(2), gy, item.left + S(2) + S(2), gy + gh };
   /* Small AA rounded bar for consistent crisp edges. */
   aa_widget(dc, br, S(1), CLR_PANEL, bar, bar);
-  SelectObject(dc, ofm);
 }
 
 static void draw_line_numbers(HDC dc, RECT item) {
   int count = (int)SendMessageW(A.text, EM_GETLINECOUNT, 0, 0); /* visual rows */
   int first = (int)SendMessageW(A.text, EM_GETFIRSTVISIBLELINE, 0, 0);
   RECT fmt;
-  HGDIOBJ of = SelectObject(dc, A.f_sub);
   SendMessageW(A.text, EM_GETRECT, 0, (LPARAM)&fmt);
   int bottom = item.top + fmt.bottom;
   if (first < 0) first = 0;
@@ -3018,7 +3333,6 @@ static void draw_line_numbers(HDC dc, RECT item) {
     draw_gutter_active_bar(dc, item, y, num, bar);
     draw_str(dc, num, r, A.f_mono, CLR_ACCENT,
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
-    SelectObject(dc, of);
     return;
   }
 
@@ -3098,7 +3412,6 @@ static void draw_line_numbers(HDC dc, RECT item) {
         DT_RIGHT | DT_TOP | DT_SINGLELINE);
   }
   free(buf); free(starts); free(blank);
-  SelectObject(dc, of);
 }
 
 /* Double-buffered gutter. The offscreen bitmap is rebuilt only when the
@@ -3129,8 +3442,10 @@ static void paint_gutter_buffered(LPDRAWITEMSTRUCT d) {
       HDC mem = CreateCompatibleDC(d->hDC);
       HGDIOBJ old = SelectObject(mem, A.gutter_cache);
       RECT mr = { 0, 0, w, h };
+      d2_begin(mem);
       fill_rect(mem, mr, A.b_panel);
       draw_line_numbers(mem, mr);
+      d2_end();
       SelectObject(mem, old);
       DeleteDC(mem);
       A.gutter_sig_first = first;
@@ -3140,6 +3455,7 @@ static void paint_gutter_buffered(LPDRAWITEMSTRUCT d) {
       A.gutter_sig_bar = bar;
     }
   }
+  d2_end();
   if (A.gutter_cache) {
     HDC mem = CreateCompatibleDC(d->hDC);
     HGDIOBJ old = SelectObject(mem, A.gutter_cache);
@@ -3177,6 +3493,7 @@ static void paint_pool_buffered(LPDRAWITEMSTRUCT d, BOOL pressed) {
       HDC mem = CreateCompatibleDC(d->hDC);
       HGDIOBJ old = SelectObject(mem, A.pool_cache);
       RECT mr = { 0, 0, w, h };
+      d2_begin(mem);
       COLORREF fill = pressed ? mix_color(CLR_PANEL2, CLR_ACCENT, 16)
           : ((hot || pool_popup) ? mix_color(CLR_PANEL2, CLR_TEXT, 7) : CLR_EDIT);
       COLORREF accent = (pool_popup || hot) ? CLR_ACCENT : CLR_BORDER;
@@ -3197,8 +3514,9 @@ static void paint_pool_buffered(LPDRAWITEMSTRUCT d, BOOL pressed) {
       POINT chev[3] = {
         { cx - S(3), cy - S(1) }, { cx, cy + S(2) }, { cx + S(3), cy - S(1) }
       };
-      gp_lines(mem, chev, 3,
-          (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED, (REAL)S(1));
+      d2_lines(mem, chev, 3,
+          (pool_popup || hot) ? CLR_ACCENT : CLR_MUTED, (float)S(1));
+      d2_end();
       SelectObject(mem, old);
       DeleteDC(mem);
       A.pool_cache_sel = sel;
@@ -3206,6 +3524,7 @@ static void paint_pool_buffered(LPDRAWITEMSTRUCT d, BOOL pressed) {
       StringCchCopyW(A.pool_cache_label, 96, label);
     }
   }
+  d2_end();
   if (A.pool_cache) {
     HDC mem = CreateCompatibleDC(d->hDC);
     HGDIOBJ old = SelectObject(mem, A.pool_cache);
@@ -3249,7 +3568,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     return;
   }
 
-  if (d->CtlID == ID_INF || d->CtlID == ID_JITTER ||
+  if (d->CtlID == ID_INF ||
       d->CtlID == ID_SHIFT_ENTER || d->CtlID == ID_FOCUS ||
       d->CtlID == ID_OPT_TRAY || d->CtlID == ID_OPT_AUTOSTOP || d->CtlID == ID_OPT_STARTUP) {
     fill_rect(dc, d->rcItem, pressed ? A.b_panel2 : A.b_panel);
@@ -3267,7 +3586,7 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
         { b.left + S(6), b.top + S(10) },
         { b.left + S(11), b.top + S(4) }
       };
-      gp_lines(dc, chk, 3, CLR_DARK, (REAL)S(2));
+      d2_lines(dc, chk, 3, CLR_DARK, (float)S(2));
     }
     wchar_t label[64];
     GetWindowTextW(d->hwndItem, label, 64);
@@ -3324,8 +3643,8 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     POINT chev[3] = {
       { cx - S(3), cy - S(1) }, { cx, cy + S(2) }, { cx + S(3), cy - S(1) }
     };
-    gp_lines(dc, chev, 3, (open || hot) ? CLR_ACCENT : CLR_MUTED,
-        (REAL)S(1));
+    d2_lines(dc, chev, 3, (open || hot) ? CLR_ACCENT : CLR_MUTED,
+        (float)S(1));
     return;
   }
 
@@ -3350,9 +3669,9 @@ static void draw_item(LPDRAWITEMSTRUCT d) {
     POINT chev[3] = {
       { cx - S(3), cy - S(1) }, { cx, cy + S(2) }, { cx + S(3), cy - S(1) }
     };
-    gp_lines(dc, chev, 3,
+    d2_lines(dc, chev, 3,
         dim ? CLR_FAINT : ((hot || open) ? CLR_ACCENT : CLR_MUTED),
-        (REAL)S(1));
+        (float)S(1));
     return;
   }
 
@@ -3532,7 +3851,9 @@ static LRESULT CALLBACK confirm_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      d2_begin(dc);
       confirm_paint(hwnd, dc, rc);
+      d2_end();
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -3841,7 +4162,7 @@ static void profile_apply(Pool *p) {
   SetWindowTextW(A.edit_loops, loops);
   A.syncing_loops = FALSE;
   EnableWindow(A.edit_loops, !A.inf_opt);
-  InvalidateRect(A.chk_inf, NULL, TRUE);
+  InvalidateRect(A.chk_inf, NULL, FALSE);
   g_click_on = p->p_click_on;
   g_click_unit = p->p_click_unit ? 1 : 0;
   g_click_when = clamp_i(p->p_click_when, 0, 2);
@@ -4471,7 +4792,9 @@ static LRESULT CALLBACK pool_name_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      d2_begin(dc);
       pool_name_paint(hwnd, dc, rc);
+      d2_end();
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -4648,16 +4971,16 @@ static void pool_popup_paint(HWND hwnd, HDC dc, RECT rc) {
     int my = (dup.top + dup.bottom) / 2;
     RECT d1 = { mx - S(4), my - S(2), mx + S(2), my + S(4) };
     RECT d2 = { mx - S(1), my - S(4), mx + S(5), my + S(2) };
-    gp_round_outline(dc, d1, S(2), dup_ink, (REAL)S(1));
-    gp_round_outline(dc, d2, S(2), dup_ink, (REAL)S(1));
+    d2_round_outline(dc, d1, S(2), dup_ink, (float)S(1));
+    d2_round_outline(dc, d2, S(2), dup_ink, (float)S(1));
 
     COLORREF del_ink = del_hot ? CLR_DANGER : CLR_FAINT;
     mx = (del.left + del.right) / 2;
     my = (del.top + del.bottom) / 2;
-    gp_line(dc, mx - S(3), my - S(3), mx + S(3), my + S(3),
-        del_ink, (REAL)S(1));
-    gp_line(dc, mx + S(3), my - S(3), mx - S(3), my + S(3),
-        del_ink, (REAL)S(1));
+    d2_line(dc, mx - S(3), my - S(3), mx + S(3), my + S(3),
+        del_ink, (float)S(1));
+    d2_line(dc, mx + S(3), my - S(3), mx - S(3), my + S(3),
+        del_ink, (float)S(1));
 
     if (i + 1 < pool_scroll + pool_visible_rows && i + 1 < g_pool_count)
       hline(dc, row.left + S(10), row.bottom,
@@ -4781,7 +5104,9 @@ static LRESULT CALLBACK pool_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      d2_begin(dc);
       pool_popup_paint(hwnd, dc, rc);
+      d2_end();
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -5276,6 +5601,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      d2_begin(dc);
       aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
       int row_h = unit_row_height();
       int cur = unit_popup_index();
@@ -5294,6 +5620,7 @@ static LRESULT CALLBACK unit_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (i < 5)
           hline(dc, r.left + S(8), r.bottom, r.right - r.left - S(16), CLR_DIVIDER);
       }
+      d2_end();
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -5439,6 +5766,7 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      d2_begin(dc);
       aa_widget(dc, rc, radius_card(), CLR_BG, CLR_PANEL, CLR_BORDER);
       int row_h = choice_row_height();
       for (int i = 0; i < choice_count(); i++) {
@@ -5455,6 +5783,7 @@ static LRESULT CALLBACK choice_popup_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         if (i + 1 < choice_count())
           hline(dc, row.left + S(8), row.bottom, row.right - row.left - S(16), CLR_DIVIDER);
       }
+      d2_end();
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -5720,7 +6049,7 @@ static COLORREF about_status_color(void) {
 }
 
 static const wchar_t *about_whats_new(void) {
-  return L"UI polish: editor border matches panel, removed double caret bar, and softened active-line highlight.";
+  return L"Direct2D + DirectWrite rendering: antialiased rounded geometry, unified regular-weight text, and crisp DPI-aware cards.";
 }
 
 static void about_layout(HWND hwnd) {
@@ -5805,7 +6134,9 @@ static LRESULT CALLBACK about_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       HDC dc = BeginPaint(hwnd, &ps);
       RECT rc;
       GetClientRect(hwnd, &rc);
+      d2_begin(dc);
       about_paint(hwnd, dc, rc);
+      d2_end();
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -6277,7 +6608,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
       { b.left + S(6), b.top + S(10) },
       { b.left + S(11), b.top + S(4) }
     };
-    gp_lines(dc, chk, 3, CLR_DARK, (REAL)S(2));
+    d2_lines(dc, chk, 3, CLR_DARK, (float)S(2));
   }
   RECT el = { b.right + S(8), click_rc_enable.top, click_rc_enable.right,
               click_rc_enable.bottom };
@@ -6324,7 +6655,7 @@ static void click_paint(HWND hwnd, HDC dc, RECT rc) {
         { box2.left + S(5), box2.top + S(9) },
         { box2.left + S(10), box2.top + S(3) }
       };
-      gp_lines(dc, chk, 3, CLR_DARK, (REAL)S(2));
+      d2_lines(dc, chk, 3, CLR_DARK, (float)S(2));
     }
 
     wchar_t idxbuf[16];
@@ -6506,7 +6837,9 @@ static LRESULT CALLBACK click_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         HDC mem = CreateCompatibleDC(dc);
         HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
         HGDIOBJ old = SelectObject(mem, bmp);
+        d2_begin(mem);
         click_paint(hwnd, mem, rc);
+        d2_end();
         BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
             ps.rcPaint.right - ps.rcPaint.left,
             ps.rcPaint.bottom - ps.rcPaint.top,
@@ -7713,7 +8046,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       HDC pdc = (HDC)wParam;
       RECT prc;
       GetClientRect(hwnd, &prc);
+      d2_begin(pdc);
       paint(pdc, prc);
+      d2_end();
       return 0;
     }
     case WM_PAINT: {
@@ -7725,7 +8060,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         HDC mem = CreateCompatibleDC(dc);
         HBITMAP bmp = CreateCompatibleBitmap(dc, rc.right, rc.bottom);
         HGDIOBJ old = SelectObject(mem, bmp);
+        d2_begin(mem);
         paint(mem, rc);
+        d2_end();
         BitBlt(dc, ps.rcPaint.left, ps.rcPaint.top,
             ps.rcPaint.right - ps.rcPaint.left, ps.rcPaint.bottom - ps.rcPaint.top,
             mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY);
@@ -7760,9 +8097,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
       SetBkColor(dc, numeric ? CLR_EDIT : CLR_BG);
       return (LRESULT)(numeric ? A.b_edit : A.b_bg);
     }
-    case WM_DRAWITEM:
-      draw_item((LPDRAWITEMSTRUCT)lParam);
+    case WM_DRAWITEM: {
+      LPDRAWITEMSTRUCT di = (LPDRAWITEMSTRUCT)lParam;
+      d2_begin(di->hDC);
+      draw_item(di);
+      d2_end();
       return TRUE;
+    }
     case WM_COMMAND: {
       int id = LOWORD(wParam);
       int code = HIWORD(wParam);
@@ -8282,7 +8623,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
   (void)prev;
   (void)cmd;
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  gp_startup();
   INITCOMMONCONTROLSEX icc;
   icc.dwSize = sizeof(icc);
   icc.dwICC = ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
@@ -8290,6 +8630,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
   A.dpi = 96;
   A.base_dpi = 96;
+  d2_startup();
 
   app_mutex = CreateMutexW(NULL, TRUE, L"Local\\Blurt-SingleInstance");
   if (app_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -8392,7 +8733,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
       CW_USEDEFAULT, CW_USEDEFAULT, 820, 700, NULL, NULL, inst, NULL);
   if (!hwnd) {
     if (SUCCEEDED(hrco)) CoUninitialize();
-    gp_shutdown();
+    d2_shutdown();
     return 1;
   }
 
@@ -8408,6 +8749,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     DispatchMessageW(&msg);
   }
   if (SUCCEEDED(hrco)) CoUninitialize();
-  gp_shutdown();
+  d2_shutdown();
   return (int)msg.wParam;
 }
